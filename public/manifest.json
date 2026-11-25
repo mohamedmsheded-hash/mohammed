@@ -1,0 +1,12 @@
+{
+  "name": "شركه شديد — منظومة إدارة تجارة مواد البناء",
+  "short_name": "شركه شديد ERP",
+  "description": "نظام متكامل لإدارة تجارة الحديد والأسمنت ومواد البناء والمخازن والخزينة",
+  "start_url": "/",
+  "display": "standalone",
+  "dir": "rtl",
+  "lang": "ar",
+  "background_color": "#f4f6f9",
+  "theme_color": "#e97825",
+  "icons": []
+}

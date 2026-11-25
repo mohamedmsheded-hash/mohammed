@@ -5,28 +5,30 @@ import Link from "next/link";
 import {
   Receipt,
   PlusCircle,
-  FileSpreadsheet,
   Search,
-  Filter,
   Printer,
   CheckCircle2,
   Clock,
   ShieldCheck,
-  AlertCircle,
   Eye,
+  Edit3,
+  XCircle,
+  BookmarkCheck,
+  QrCode,
 } from "lucide-react";
 import { AppShell } from "@/components/layout/app-shell";
 import { StatCard } from "@/components/ui/stat-card";
 import { Button } from "@/components/ui/button";
 import { StatusBadge } from "@/components/ui/status-badge";
 import { formatCurrency, formatDate } from "@/lib/utils";
-import { approveSalesInvoice } from "@/server/actions/sales";
+import { approveSalesInvoice, cancelSalesInvoiceAction, cancelReservationAction } from "@/server/actions/sales";
 import { createClient } from "@/lib/supabase/client";
 
 interface InvoiceRow {
   id: string;
   invoice_number: string;
   customer_name: string;
+  sub_customer_name?: string;
   invoice_date: string;
   warehouse_name: string;
   subtotal: number;
@@ -36,350 +38,427 @@ interface InvoiceRow {
   paid_amount: number;
   remaining_balance: number;
   payment_type: "CASH" | "CREDIT" | "SPLIT";
-  status: "DRAFT" | "PENDING_APPROVAL" | "APPROVED" | "CANCELLED" | "REVERSED";
-  historical_cogs: number;
-  historical_profit: number;
+  status: string;
+  is_direct_dropship?: boolean;
 }
 
-const initialInvoices: InvoiceRow[] = [
-  {
-    id: "inv-001",
-    invoice_number: "INV-2026-0042",
-    customer_name: "شركة المعمار الحديث للمقاولات",
-    invoice_date: "2026-11-21",
-    warehouse_name: "ساحة تشوين حديد التسليح",
-    subtotal: 425000,
-    discount_amount: 0,
-    freight_charge: 3500,
-    total_amount: 428500,
-    paid_amount: 100000,
-    remaining_balance: 328500,
-    payment_type: "CREDIT",
-    status: "APPROVED",
-    historical_cogs: 412000,
-    historical_profit: 16500,
-  },
-  {
-    id: "inv-002",
-    invoice_number: "INV-2026-0041",
-    customer_name: "عميل نقدي عام (مبيعات حرة)",
-    invoice_date: "2026-11-21",
-    warehouse_name: "مخزن الأسمنت والجبس المغطى",
-    subtotal: 7250,
-    discount_amount: 0,
-    freight_charge: 0,
-    total_amount: 7250,
-    paid_amount: 7250,
-    remaining_balance: 0,
-    payment_type: "CASH",
-    status: "APPROVED",
-    historical_cogs: 6500,
-    historical_profit: 750,
-  },
-  {
-    id: "inv-003",
-    invoice_number: "INV-2026-0043",
-    customer_name: "مقاولات الشرق (المهندس عادل)",
-    invoice_date: "2026-11-21",
-    warehouse_name: "مخزن الأسمنت والجبس المغطى",
-    subtotal: 29000,
-    discount_amount: 500,
-    freight_charge: 1000,
-    total_amount: 29500,
-    paid_amount: 0,
-    remaining_balance: 29500,
-    payment_type: "CREDIT",
-    status: "PENDING_APPROVAL",
-    historical_cogs: 26000,
-    historical_profit: 3500,
-  },
-  {
-    id: "inv-004",
-    invoice_number: "INV-2026-0044",
-    customer_name: "عميل نقدي عام",
-    invoice_date: "2026-11-21",
-    warehouse_name: "ساحة تشوين حديد التسليح",
-    subtotal: 84600,
-    discount_amount: 600,
-    freight_charge: 1200,
-    total_amount: 85200,
-    paid_amount: 0,
-    remaining_balance: 85200,
-    payment_type: "CASH",
-    status: "DRAFT",
-    historical_cogs: 0,
-    historical_profit: 0,
-  },
-];
+interface ReservationRow {
+  id: string;
+  reservation_number: string;
+  qr_token: string;
+  customer_name: string;
+  reservation_date: string;
+  warehouse_name: string;
+  total_amount: number;
+  paid_amount: number;
+  remaining_amount: number;
+  status: string;
+}
 
 export default function SalesPage() {
+  const [activeMainTab, setActiveMainTab] = useState<"INVOICES" | "RESERVATIONS">("INVOICES");
   const [invoices, setInvoices] = useState<InvoiceRow[]>([]);
+  const [reservations, setReservations] = useState<ReservationRow[]>([]);
   const [activeFilter, setActiveFilter] = useState<string>("ALL");
   const [searchQuery, setSearchQuery] = useState("");
-  const [approvingId, setApprovingId] = useState<string | null>(null);
+  const [busyId, setBusyId] = useState<string | null>(null);
+  const [loading, setLoading] = useState(true);
 
-  useEffect(() => {
+  const loadData = async () => {
+    setLoading(true);
     const supabase = createClient();
 
-    const loadInvoices = async () => {
-      const { data, error } = await supabase
+    const [{ data: invData }, { data: resData }] = await Promise.all([
+      supabase
         .from("sales_invoices")
-        .select("id, invoice_number, invoice_date, status, payment_type, subtotal, discount_amount, freight_charge, total_amount, paid_amount, remaining_balance, customers(name_ar), warehouses(name_ar)")
-        .order("invoice_date", { ascending: false });
+        .select(
+          "id, invoice_number, invoice_date, status, payment_type, subtotal, discount_amount, freight_charge, total_amount, paid_amount, remaining_balance, is_direct_dropship, customer:customers!sales_invoices_customer_id_fkey(name_ar), sub_customer:customers!sales_invoices_sub_customer_id_fkey(name_ar), warehouses(name_ar)"
+        )
+        .order("created_at", { ascending: false }),
+      supabase
+        .from("reservations")
+        .select("id, reservation_number, qr_token, reservation_date, total_amount, paid_amount, remaining_amount, status, customers!reservations_customer_id_fkey(name_ar), warehouses(name_ar)")
+        .order("created_at", { ascending: false }),
+    ]);
 
-      if (error) {
-        alert(`فشل تحميل فواتير المبيعات: ${error.message}`);
-        return;
-      }
+    setInvoices(
+      (invData || []).map((inv: any) => ({
+        id: inv.id,
+        invoice_number: inv.invoice_number,
+        customer_name: inv.customer?.name_ar || "عميل نقدي عام",
+        sub_customer_name: inv.sub_customer?.name_ar || undefined,
+        invoice_date: inv.invoice_date,
+        warehouse_name: inv.warehouses?.name_ar || "-",
+        subtotal: Number(inv.subtotal || 0),
+        discount_amount: Number(inv.discount_amount || 0),
+        freight_charge: Number(inv.freight_charge || 0),
+        total_amount: Number(inv.total_amount || 0),
+        paid_amount: Number(inv.paid_amount || 0),
+        remaining_balance: Number(inv.remaining_balance || 0),
+        payment_type: inv.payment_type,
+        status: inv.status,
+        is_direct_dropship: Boolean(inv.is_direct_dropship),
+      }))
+    );
 
-      setInvoices((data || []).map((invoice: any) => ({
-        id: invoice.id,
-        invoice_number: invoice.invoice_number,
-        customer_name: invoice.customers?.name_ar || "عميل نقدي عام",
-        invoice_date: invoice.invoice_date,
-        warehouse_name: invoice.warehouses?.name_ar || "-",
-        subtotal: Number(invoice.subtotal || 0),
-        discount_amount: Number(invoice.discount_amount || 0),
-        freight_charge: Number(invoice.freight_charge || 0),
-        total_amount: Number(invoice.total_amount || 0),
-        paid_amount: Number(invoice.paid_amount || 0),
-        remaining_balance: Number(invoice.remaining_balance || 0),
-        payment_type: invoice.payment_type,
-        status: invoice.status,
-        historical_cogs: 0,
-        historical_profit: 0,
-      })));
-    };
+    setReservations(
+      (resData || []).map((r: any) => ({
+        id: r.id,
+        reservation_number: r.reservation_number,
+        qr_token: r.qr_token,
+        customer_name: r.customers?.name_ar || "عميل",
+        reservation_date: r.reservation_date,
+        warehouse_name: r.warehouses?.name_ar || "-",
+        total_amount: Number(r.total_amount || 0),
+        paid_amount: Number(r.paid_amount || 0),
+        remaining_amount: Number(r.remaining_amount || 0),
+        status: r.status,
+      }))
+    );
 
-    void loadInvoices();
+    setLoading(false);
+  };
+
+  useEffect(() => {
+    void loadData();
   }, []);
 
   const filteredInvoices = invoices.filter((inv) => {
-    const matchesFilter =
-      activeFilter === "ALL" ||
-      (activeFilter === "APPROVED" && inv.status === "APPROVED") ||
-      (activeFilter === "PENDING" && inv.status === "PENDING_APPROVAL") ||
-      (activeFilter === "DRAFT" && inv.status === "DRAFT") ||
-      (activeFilter === "CREDIT" && inv.payment_type === "CREDIT");
-
+    const matchesFilter = activeFilter === "ALL" || inv.status === activeFilter;
     const matchesSearch =
+      !searchQuery.trim() ||
       inv.invoice_number.toLowerCase().includes(searchQuery.toLowerCase()) ||
-      inv.customer_name.includes(searchQuery);
-
+      inv.customer_name.toLowerCase().includes(searchQuery.toLowerCase()) ||
+      (inv.sub_customer_name || "").toLowerCase().includes(searchQuery.toLowerCase());
     return matchesFilter && matchesSearch;
   });
 
-  const handleApproveInvoice = async (invoice: InvoiceRow) => {
-    if (!confirm(`هل أنت متأكد من اعتماد الفاتورة ${invoice.invoice_number}؟ الاعتماد سيخصم المخزون فورياً ويقفل التكلفة والربح بشكل نهائي.`)) {
-      return;
-    }
+  const filteredReservations = reservations.filter((r) => {
+    const q = searchQuery.toLowerCase();
+    return !q || r.reservation_number.toLowerCase().includes(q) || r.customer_name.toLowerCase().includes(q);
+  });
 
-    setApprovingId(invoice.id);
+  const handleApproveInvoice = async (inv: InvoiceRow) => {
+    if (!confirm(`هل أنت متأكد من اعتماد الفاتورة رقم ${inv.invoice_number} وخصم المخزون؟`)) return;
+    setBusyId(inv.id);
     try {
-      await approveSalesInvoice(invoice.id);
-
-      setInvoices((prev) =>
-        prev.map((i) => (i.id === invoice.id ? { ...i, status: "APPROVED" } : i))
-      );
-      alert(`تم اعتماد الفاتورة ${invoice.invoice_number} بنجاح وقيد الحركات المخزنية والمالية.`);
-    } catch (err: any) {
-      alert(`خطأ أثناء الاعتماد: ${err.message}`);
+      await approveSalesInvoice(inv.id);
+      await loadData();
+      alert(`تم اعتماد الفاتورة ${inv.invoice_number} بنجاح!`);
+    } catch (e: any) {
+      alert(e.message || "فشل اعتماد الفاتورة");
     } finally {
-      setApprovingId(null);
+      setBusyId(null);
     }
   };
 
+  const handleCancelInvoice = async (inv: InvoiceRow) => {
+    const reason = prompt(`اكتب سبب إلغاء الفاتورة ${inv.invoice_number}:`);
+    if (!reason) return;
+    const refundCash = inv.paid_amount > 0 ? confirm("هل سيتم رد المبلغ المدفوع كاش من الخزينة؟ (اضغط إلغاء لتركه كرصيد للعميل)") : false;
+    setBusyId(inv.id);
+    try {
+      await cancelSalesInvoiceAction({ invoiceId: inv.id, reason, refundCash });
+      await loadData();
+    } catch (e: any) {
+      alert(e.message);
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const handleCancelReservation = async (r: ReservationRow) => {
+    const reason = prompt(`اكتب سبب إلغاء الحجز ${r.reservation_number}:`);
+    if (!reason) return;
+    setBusyId(r.id);
+    try {
+      await cancelReservationAction({ reservationId: r.id, reason, refundMode: "NONE" });
+      await loadData();
+    } catch (e: any) {
+      alert(e.message);
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const totalSalesApproved = invoices
+    .filter((i) => ["APPROVED", "COMPLETED"].includes(i.status))
+    .reduce((sum, i) => sum + i.total_amount, 0);
+  const totalReceivables = invoices
+    .filter((i) => ["APPROVED", "COMPLETED"].includes(i.status))
+    .reduce((sum, i) => sum + i.remaining_balance, 0);
+
   return (
-    <AppShell title="المبيعات والفواتير" breadcrumb="المبيعات">
-      {/* Header Actions */}
-      <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 mb-6">
-        <div>
-          <h1 className="text-xl md:text-2xl font-extrabold text-foreground tracking-tight">
-            إدارة فواتير المبيعات والتحصيل
-          </h1>
-          <p className="text-muted text-xs mt-1">
-            إصدار فواتير البيع النقدية والآجلة، اعتماد الحركات، وتثبيت التكاليف التاريخية المحققة.
-          </p>
-        </div>
-        <div className="flex items-center gap-2">
+    <AppShell title="المبيعات والحجوزات والفواتير" breadcrumb="المبيعات والفواتير">
+      <div className="space-y-6">
+        {/* Header */}
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+          <div>
+            <h1 className="text-xl md:text-2xl font-extrabold text-foreground flex items-center gap-2">
+              <Receipt className="w-6 h-6 text-brand" />
+              <span>إدارة المبيعات والفواتير والحجوزات</span>
+            </h1>
+            <p className="text-xs text-muted mt-1">
+              إنشاء وتعديل وإلغاء الفواتير، متابعة حجوزات العملاء بدون خصم مسبق للمخزون، وطباعة QR Code
+            </p>
+          </div>
           <Link href="/sales/new">
-            <Button variant="default" size="default">
+            <Button variant="default" size="default" className="gap-2">
               <PlusCircle className="w-4 h-4" />
-              <span>إنشاء فاتورة جديدة</span>
+              <span>فاتورة بيع أو حجز جديد</span>
             </Button>
           </Link>
-          <Button variant="soft" size="default">
-            <FileSpreadsheet className="w-4 h-4" />
-            <span>تصدير Excel</span>
-          </Button>
         </div>
-      </div>
 
-      {/* KPI Stats */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 mb-6">
-        <StatCard
-          title="إجمالي مبيعات اليوم"
-          value={formatCurrency(550450)}
-          subtitle="4 فواتير محررة اليوم"
-          icon={<Receipt className="w-5 h-5 text-brand" />}
-        />
-        <StatCard
-          title="المحصل نقداً اليوم"
-          value={formatCurrency(107250)}
-          subtitle="مقبوضات بالخزينة"
-          icon={<CheckCircle2 className="w-5 h-5 text-status-green" />}
-        />
-        <StatCard
-          title="المبيعات الآجلة والمتبقي"
-          value={formatCurrency(443200)}
-          subtitle="مديونيات عملاء مستحقة"
-          icon={<AlertCircle className="w-5 h-5 text-status-amber" />}
-        />
-        <StatCard
-          title="فواتير بانتظار الاعتماد"
-          value={invoices.filter((i) => i.status !== "APPROVED").length}
-          subtitle="تتطلب مراجعة أمين المخزن/المدير"
-          icon={<Clock className="w-5 h-5 text-status-blue" />}
-        />
-      </div>
-
-      {/* Historical Guarantee Banner */}
-      <div className="mb-6 p-3.5 bg-brand-soft border border-[#ffe2ce] rounded-card flex items-start gap-3 text-xs">
-        <ShieldCheck className="w-5 h-5 text-brand flex-shrink-0 mt-0.5" />
-        <div className="text-foreground leading-relaxed">
-          <strong className="text-brand-dark block font-bold mb-0.5">
-            ثبات تكلفة وأرباح الفواتير السابقة:
-          </strong>
-          كل فاتورة معتمدة بتسجل سعر البيع وتكلفة البضاعة في لحظتها وبتقفل عليها تماماً. حتى لو أسعار الحديد أو الأسمنت زادت في السوق بعد كده، ربح وتكلفة الفواتير القديمة بيفضلوا ثابتين ومبيغيروش حساباتك بأثر رجعي.
+        {/* KPIs */}
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+          <StatCard title="إجمالي المبيعات المعتمدة" value={formatCurrency(totalSalesApproved)} icon={<Receipt className="w-5 h-5 text-brand" />} />
+          <StatCard title="أرصدة آجلة مستحقة" value={formatCurrency(totalReceivables)} icon={<Clock className="w-5 h-5 text-status-amber" />} />
+          <StatCard title="حجوزات العملاء النشطة" value={reservations.filter((r) => ["RESERVED", "PARTIAL_DELIVERY"].includes(r.status)).length} icon={<BookmarkCheck className="w-5 h-5 text-blue-600" />} />
+          <StatCard title="فواتير مسودة بانتظار الاعتماد" value={invoices.filter((i) => i.status === "DRAFT").length} icon={<ShieldCheck className="w-5 h-5 text-status-green" />} />
         </div>
-      </div>
 
-      {/* Filters and Search Bar */}
-      <div className="bg-surface border border-border rounded-card p-4 shadow-card mb-6">
-        <div className="flex flex-col sm:flex-row items-center justify-between gap-4">
-          {/* Status Filter Tabs */}
-          <div className="flex items-center gap-1.5 overflow-x-auto w-full sm:w-auto pb-2 sm:pb-0">
-            {[
-              { id: "ALL", label: "جميع الفواتير" },
-              { id: "APPROVED", label: "معتمدة ومسجلة" },
-              { id: "PENDING", label: "بانتظار الاعتماد" },
-              { id: "DRAFT", label: "مسودات" },
-              { id: "CREDIT", label: "مبيعات آجلة" },
-            ].map((tab) => (
-              <button
-                key={tab.id}
-                onClick={() => setActiveFilter(tab.id)}
-                className={`px-3 py-1.5 rounded-element text-xs font-bold transition-colors whitespace-nowrap ${
-                  activeFilter === tab.id
-                    ? "bg-brand text-white shadow-btn"
-                    : "bg-[#f8fafc] text-muted hover:text-foreground border border-border"
-                }`}
-              >
-                {tab.label}
-              </button>
-            ))}
+        {/* Main Tabs */}
+        <div className="flex items-center justify-between flex-wrap gap-3">
+          <div className="flex bg-surface border border-border rounded-xl p-1 gap-1 shadow-xs">
+            <button
+              onClick={() => setActiveMainTab("INVOICES")}
+              className={`px-4 py-2 rounded-lg text-xs font-extrabold transition-all ${
+                activeMainTab === "INVOICES" ? "bg-brand text-white" : "text-muted hover:text-foreground"
+              }`}
+            >
+              فواتير المبيعات ({invoices.length})
+            </button>
+            <button
+              onClick={() => setActiveMainTab("RESERVATIONS")}
+              className={`px-4 py-2 rounded-lg text-xs font-extrabold transition-all ${
+                activeMainTab === "RESERVATIONS" ? "bg-nav text-white" : "text-muted hover:text-foreground"
+              }`}
+            >
+              الحجوزات بـ QR ({reservations.length})
+            </button>
           </div>
 
-          {/* Search Input */}
-          <div className="relative w-full sm:w-64">
-            <input
-              type="text"
-              value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder="بحث برقم الفاتورة أو العميل..."
-              className="w-full bg-[#f8fafc] border border-border rounded-element py-1.5 pr-8 pl-3 text-xs outline-none focus:border-brand transition-colors"
-            />
-            <Search className="w-3.5 h-3.5 absolute right-2.5 top-2.5 text-muted pointer-events-none" />
+          <div className="flex items-center gap-2 flex-1 max-w-md">
+            <div className="relative flex-1">
+              <Search className="w-4 h-4 text-muted absolute right-3 top-2.5" />
+              <input
+                type="text"
+                placeholder="ابحث برقم الفاتورة / الحجز أو اسم العميل..."
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                className="w-full h-9 pr-9 pl-3 bg-surface border border-border rounded-element text-xs outline-none focus:border-brand"
+              />
+            </div>
           </div>
         </div>
-      </div>
 
-      {/* Invoices Table */}
-      <div className="bg-surface border border-border rounded-card shadow-card overflow-hidden">
-        <div className="overflow-x-auto">
-          <table className="w-full text-right text-xs">
-            <thead>
-              <tr className="bg-[#f8fafc] text-muted border-b border-border">
-                <th className="py-3 px-4 font-bold">رقم الفاتورة</th>
-                <th className="py-3 px-4 font-bold">العميل / المقاول</th>
-                <th className="py-3 px-4 font-bold">التاريخ</th>
-                <th className="py-3 px-4 font-bold">المخزن المنصرف منه</th>
-                <th className="py-3 px-4 font-bold">الإجمالي الصافي</th>
-                <th className="py-3 px-4 font-bold">المدفوع</th>
-                <th className="py-3 px-4 font-bold">المتبقي</th>
-                <th className="py-3 px-4 font-bold">طريقة السداد</th>
-                <th className="py-3 px-4 font-bold">الحالة</th>
-                <th className="py-3 px-4 font-bold text-center">الإجراءات</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-border">
-              {filteredInvoices.map((inv) => (
-                <tr key={inv.id} className="hover:bg-black/[0.01] transition-colors">
-                  <td className="py-3.5 px-4 font-extrabold text-foreground">{inv.invoice_number}</td>
-                  <td className="py-3.5 px-4 font-bold text-foreground">{inv.customer_name}</td>
-                  <td className="py-3.5 px-4 text-muted">{formatDate(inv.invoice_date)}</td>
-                  <td className="py-3.5 px-4 text-muted">{inv.warehouse_name}</td>
-                  <td className="py-3.5 px-4 font-extrabold text-foreground">
-                    {formatCurrency(inv.total_amount)}
-                  </td>
-                  <td className="py-3.5 px-4 font-bold text-status-green">
-                    {formatCurrency(inv.paid_amount)}
-                  </td>
-                  <td className="py-3.5 px-4 font-bold text-status-red">
-                    {formatCurrency(inv.remaining_balance)}
-                  </td>
-                  <td className="py-3.5 px-4">
-                    <StatusBadge
-                      label={inv.payment_type === "CASH" ? "نقدي" : inv.payment_type === "CREDIT" ? "آجل" : "سداد مجزأ"}
-                      variant={inv.payment_type === "CASH" ? "green" : "amber"}
-                    />
-                  </td>
-                  <td className="py-3.5 px-4">
-                    <StatusBadge
-                      label={
-                        inv.status === "APPROVED"
-                          ? "معتمدة ومقفلة"
-                          : inv.status === "PENDING_APPROVAL"
-                          ? "بانتظار الاعتماد"
-                          : inv.status === "DRAFT"
-                          ? "مسودة"
-                          : "ملغاة"
-                      }
-                      variant={
-                        inv.status === "APPROVED"
-                          ? "green"
-                          : inv.status === "PENDING_APPROVAL"
-                          ? "blue"
-                          : "amber"
-                      }
-                    />
-                  </td>
-                  <td className="py-3.5 px-4 text-center">
-                    <div className="flex items-center justify-center gap-1.5">
-                      {inv.status !== "APPROVED" && (
-                        <Button
-                          variant="default"
-                          size="sm"
-                          disabled={approvingId === inv.id}
-                          onClick={() => handleApproveInvoice(inv)}
-                        >
-                          <CheckCircle2 className="w-3.5 h-3.5" />
-                          <span>{approvingId === inv.id ? "جارٍ..." : "اعتماد"}</span>
-                        </Button>
-                      )}
-                      <Link href={`/sales/${inv.id}`}>
-                        <Button variant="secondary" size="sm" title="عرض وطباعة الفاتورة">
-                          <Eye className="w-3.5 h-3.5" />
-                          <span>عرض الفاتورة</span>
-                        </Button>
-                      </Link>
-                    </div>
-                  </td>
-                </tr>
+        {activeMainTab === "INVOICES" ? (
+          <div className="space-y-3">
+            <div className="flex flex-wrap gap-2">
+              {[
+                { key: "ALL", label: "الكل" },
+                { key: "APPROVED", label: "معتمدة" },
+                { key: "DRAFT", label: "مسودة" },
+                { key: "CANCELLED", label: "ملغاة" },
+              ].map((tab) => (
+                <button
+                  key={tab.key}
+                  onClick={() => setActiveFilter(tab.key)}
+                  className={`px-3 py-1.5 rounded-lg text-xs font-bold border ${
+                    activeFilter === tab.key ? "bg-brand-soft border-brand text-brand-dark" : "bg-surface border-border text-muted"
+                  }`}
+                >
+                  {tab.label}
+                </button>
               ))}
-            </tbody>
-          </table>
-        </div>
+            </div>
+
+            <div className="bg-surface border border-border rounded-card overflow-x-auto shadow-card">
+              <table className="w-full text-right text-xs">
+                <thead className="bg-[#f8fafc] border-b border-border text-muted">
+                  <tr>
+                    <th className="p-3.5 font-extrabold">رقم الفاتورة</th>
+                    <th className="p-3.5 font-extrabold">العميل</th>
+                    <th className="p-3.5 font-extrabold">المخزن</th>
+                    <th className="p-3.5 font-extrabold">التاريخ</th>
+                    <th className="p-3.5 font-extrabold">الإجمالي</th>
+                    <th className="p-3.5 font-extrabold">المدفوع / المتبقي</th>
+                    <th className="p-3.5 font-extrabold">الحالة</th>
+                    <th className="p-3.5 font-extrabold text-center">إجراءات</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-border/70">
+                  {loading ? (
+                    <tr><td colSpan={8} className="p-8 text-center text-muted">جاري تحميل الفواتير...</td></tr>
+                  ) : filteredInvoices.length === 0 ? (
+                    <tr><td colSpan={8} className="p-8 text-center text-muted">لا توجد فواتير مطابقة للبحث</td></tr>
+                  ) : (
+                    filteredInvoices.map((inv) => (
+                      <tr key={inv.id} className="hover:bg-[#fafbfd]">
+                        <td className="p-3.5 font-extrabold text-brand">
+                          <Link href={`/sales/${inv.id}`} className="hover:underline">
+                            {inv.invoice_number}
+                          </Link>
+                          {inv.is_direct_dropship && (
+                            <span className="block text-[10px] text-blue-600 font-bold">شحن مباشر</span>
+                          )}
+                        </td>
+                        <td className="p-3.5 font-bold text-foreground">
+                          {inv.customer_name}
+                          {inv.sub_customer_name && (
+                            <span className="block text-[10px] text-muted">المستلم الفرعي: {inv.sub_customer_name}</span>
+                          )}
+                        </td>
+                        <td className="p-3.5 text-muted">{inv.warehouse_name}</td>
+                        <td className="p-3.5 text-muted">{formatDate(inv.invoice_date)}</td>
+                        <td className="p-3.5 font-extrabold">{formatCurrency(inv.total_amount)}</td>
+                        <td className="p-3.5">
+                          <span className="text-emerald-700 font-bold block">{formatCurrency(inv.paid_amount)}</span>
+                          {inv.remaining_balance > 0 && (
+                            <span className="text-rose-600 text-[10px] font-bold">متبقي: {formatCurrency(inv.remaining_balance)}</span>
+                          )}
+                        </td>
+                        <td className="p-3.5">
+                          <StatusBadge
+                            variant={
+                              inv.status === "APPROVED" || inv.status === "COMPLETED"
+                                ? "green"
+                                : inv.status === "CANCELLED"
+                                ? "red"
+                                : "amber"
+                            }
+                          >
+                            {inv.status === "APPROVED" ? "معتمدة" : inv.status === "DRAFT" ? "مسودة" : inv.status === "CANCELLED" ? "ملغاة" : inv.status}
+                          </StatusBadge>
+                        </td>
+                        <td className="p-3.5">
+                          <div className="flex items-center justify-center gap-1.5">
+                            <Link href={`/sales/${inv.id}`}>
+                              <Button variant="outline" size="sm" title="عرض وطباعة">
+                                <Eye className="w-3.5 h-3.5" />
+                              </Button>
+                            </Link>
+                            {inv.status !== "CANCELLED" && (
+                              <Link href={`/sales/${inv.id}/edit`}>
+                                <Button variant="soft" size="sm" title="تعديل الفاتورة">
+                                  <Edit3 className="w-3.5 h-3.5" />
+                                </Button>
+                              </Link>
+                            )}
+                            {inv.status === "DRAFT" && (
+                              <Button
+                                variant="default"
+                                size="sm"
+                                disabled={busyId === inv.id}
+                                onClick={() => handleApproveInvoice(inv)}
+                              >
+                                <CheckCircle2 className="w-3.5 h-3.5" />
+                                <span>اعتماد</span>
+                              </Button>
+                            )}
+                            {inv.status !== "CANCELLED" && (
+                              <Button
+                                variant="destructive"
+                                size="sm"
+                                disabled={busyId === inv.id}
+                                onClick={() => handleCancelInvoice(inv)}
+                                title="إلغاء الفاتورة"
+                              >
+                                <XCircle className="w-3.5 h-3.5" />
+                              </Button>
+                            )}
+                          </div>
+                        </td>
+                      </tr>
+                    ))
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        ) : (
+          /* RESERVATIONS TABLE */
+          <div className="bg-surface border border-border rounded-card overflow-x-auto shadow-card">
+            <table className="w-full text-right text-xs">
+              <thead className="bg-[#f8fafc] border-b border-border text-muted">
+                <tr>
+                  <th className="p-3.5 font-extrabold">رقم الحجز</th>
+                  <th className="p-3.5 font-extrabold">العميل</th>
+                  <th className="p-3.5 font-extrabold">المخزن</th>
+                  <th className="p-3.5 font-extrabold">تاريخ الحجز</th>
+                  <th className="p-3.5 font-extrabold">قيمة الحجز</th>
+                  <th className="p-3.5 font-extrabold">المدفوع / المتبقي</th>
+                  <th className="p-3.5 font-extrabold">الحالة</th>
+                  <th className="p-3.5 font-extrabold text-center">إجراءات (QR وصرف)</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-border/70">
+                {filteredReservations.length === 0 ? (
+                  <tr><td colSpan={8} className="p-8 text-center text-muted">لا توجد حجوزات مسجلة بعد</td></tr>
+                ) : (
+                  filteredReservations.map((res) => (
+                    <tr key={res.id} className="hover:bg-[#fafbfd]">
+                      <td className="p-3.5 font-extrabold text-nav">
+                        <Link href={`/reservations/${res.id}`} className="hover:underline flex items-center gap-1">
+                          <QrCode className="w-3.5 h-3.5 text-brand" />
+                          <span>{res.reservation_number}</span>
+                        </Link>
+                      </td>
+                      <td className="p-3.5 font-bold">{res.customer_name}</td>
+                      <td className="p-3.5 text-muted">{res.warehouse_name}</td>
+                      <td className="p-3.5 text-muted">{formatDate(res.reservation_date)}</td>
+                      <td className="p-3.5 font-extrabold">{formatCurrency(res.total_amount)}</td>
+                      <td className="p-3.5">
+                        <span className="text-emerald-700 font-bold block">{formatCurrency(res.paid_amount)}</span>
+                        <span className="text-rose-600 text-[10px] font-bold">متبقي: {formatCurrency(res.remaining_amount)}</span>
+                      </td>
+                      <td className="p-3.5">
+                        <StatusBadge
+                          variant={
+                            res.status === "COMPLETED"
+                              ? "green"
+                              : res.status === "CANCELLED"
+                              ? "red"
+                              : "amber"
+                          }
+                        >
+                          {res.status === "RESERVED"
+                            ? "محجوز (لم يخصم)"
+                            : res.status === "PARTIAL_DELIVERY"
+                            ? "صرف جزئي"
+                            : res.status === "COMPLETED"
+                            ? "تم الصرف بالكامل"
+                            : "ملغي"}
+                        </StatusBadge>
+                      </td>
+                      <td className="p-3.5">
+                        <div className="flex items-center justify-center gap-1.5">
+                          <Link href={`/reservations/${res.id}`}>
+                            <Button variant="default" size="sm">
+                              <Printer className="w-3.5 h-3.5" />
+                              <span>إيصال QR / صرف</span>
+                            </Button>
+                          </Link>
+                          {res.status !== "CANCELLED" && res.status !== "COMPLETED" && (
+                            <Button
+                              variant="destructive"
+                              size="sm"
+                              disabled={busyId === res.id}
+                              onClick={() => handleCancelReservation(res)}
+                            >
+                              <XCircle className="w-3.5 h-3.5" />
+                            </Button>
+                          )}
+                        </div>
+                      </td>
+                    </tr>
+                  ))
+                )}
+              </tbody>
+            </table>
+          </div>
+        )}
       </div>
     </AppShell>
   );

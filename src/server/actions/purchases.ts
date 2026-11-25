@@ -1,13 +1,14 @@
 "use server";
 
 import { z } from "zod";
-import { getAuthenticatedProfile } from "@/lib/supabase/auth";
+import { getAuthenticatedProfile, hasPermission } from "@/lib/supabase/auth";
 import { revalidatePath } from "next/cache";
 
 const PurchaseLineSchema = z.object({
   product_id: z.string().uuid("معرف الصنف غير صحيح"),
   received_qty: z.number().positive("الكمية يجب أن تكون أكبر من الصفر"),
   entered_unit_id: z.string().uuid("معرف الوحدة غير صحيح"),
+  conversion_factor: z.number().positive().default(1),
   purchase_unit_price: z.number().min(0, "سعر الشراء لا يمكن أن يكون سالباً"),
 });
 
@@ -31,7 +32,6 @@ const CreateGoodsReceiptSchema = z.object({
   notes: z.string().optional(),
   lines: z.array(PurchaseLineSchema).min(1, "يجب إضافة صنف واحد على الأقل في إذن الاستلام"),
   expenses: z.array(GoodsReceiptExpenseSchema).default([]),
-  received_by: z.string().uuid().optional(),
 });
 
 export type CreateGoodsReceiptInput = z.input<typeof CreateGoodsReceiptSchema>;
@@ -44,7 +44,13 @@ export async function createGoodsReceiptAction(input: CreateGoodsReceiptInput) {
   const validated = CreateGoodsReceiptSchema.parse(input);
   const { supabase, profile } = await getAuthenticatedProfile();
 
-  // 1. Generate sequential receipt number
+  if (validated.organization_id !== profile.organization_id) {
+    throw new Error("لا يمكن إنشاء إذن استلام لمؤسسة أخرى");
+  }
+  if (!hasPermission(profile, "purchases_create")) {
+    throw new Error("ليس لديك صلاحية تسجيل شحنات المشتريات");
+  }
+
   const { data: nextNum } = await supabase.rpc("get_next_document_number", {
     p_org_id: validated.organization_id,
     p_doc_type: "GR",
@@ -53,7 +59,6 @@ export async function createGoodsReceiptAction(input: CreateGoodsReceiptInput) {
 
   const receiptNumber = nextNum || `GR-${Date.now()}`;
 
-  // 2. Insert Goods Receipt Header
   const { data: receipt, error: rcptErr } = await supabase
     .from("goods_receipts")
     .insert({
@@ -68,7 +73,7 @@ export async function createGoodsReceiptAction(input: CreateGoodsReceiptInput) {
       tare_weight_kg: validated.tare_weight_kg || null,
       net_weight_kg: validated.net_weight_kg || null,
       notes: validated.notes || null,
-      p_received_by: profile.id,
+      received_by: profile.id,
     })
     .select("id, receipt_number")
     .single();
@@ -77,19 +82,21 @@ export async function createGoodsReceiptAction(input: CreateGoodsReceiptInput) {
     throw new Error(`فشل إنشاء رأس إذن الاستلام: ${rcptErr?.message}`);
   }
 
-  // 3. Insert Goods Receipt Lines
-  const linesToInsert = validated.lines.map((line) => ({
-    goods_receipt_id: receipt.id,
-    product_id: line.product_id,
-    received_qty_entered: line.received_qty,
-    entered_unit_id: line.entered_unit_id,
-    conversion_factor: 1.0,
-    base_unit_qty: line.received_qty,
-    purchase_unit_price: line.purchase_unit_price,
-    allocated_freight_unit: 0,
-    allocated_unloading_unit: 0,
-    total_line_cost: line.received_qty * line.purchase_unit_price,
-  }));
+  const linesToInsert = validated.lines.map((line) => {
+    const baseQty = Number((line.received_qty * (line.conversion_factor || 1)).toFixed(3));
+    return {
+      goods_receipt_id: receipt.id,
+      product_id: line.product_id,
+      received_qty_entered: line.received_qty,
+      entered_unit_id: line.entered_unit_id,
+      conversion_factor: line.conversion_factor || 1,
+      base_unit_qty: baseQty,
+      purchase_unit_price: line.purchase_unit_price,
+      allocated_freight_unit: 0,
+      allocated_unloading_unit: 0,
+      total_line_cost: Number((line.received_qty * line.purchase_unit_price).toFixed(2)),
+    };
+  });
 
   const { error: linesErr } = await supabase
     .from("goods_receipt_lines")
@@ -99,7 +106,6 @@ export async function createGoodsReceiptAction(input: CreateGoodsReceiptInput) {
     throw new Error(`فشل تسجيل سطور الاستلام: ${linesErr.message}`);
   }
 
-  // 4. Insert Landed Cost Expenses (if any)
   if (validated.expenses && validated.expenses.length > 0) {
     const expensesToInsert = validated.expenses.map((exp) => ({
       goods_receipt_id: receipt.id,
@@ -119,13 +125,9 @@ export async function createGoodsReceiptAction(input: CreateGoodsReceiptInput) {
     }
   }
 
-  // 5. Trigger Atomic Stored Procedure: allocate landed costs & generate FIFO layers
-  const { data: rpcResult, error: rpcErr } = await supabase.rpc(
-    "rpc_receive_goods_with_layers",
-    {
-      p_receipt_id: receipt.id,
-    }
-  );
+  const { error: rpcErr } = await supabase.rpc("rpc_receive_goods_with_layers", {
+    p_receipt_id: receipt.id,
+  });
 
   if (rpcErr) {
     throw new Error(`فشل ترحيل طبقات تكلفة الاستلام: ${rpcErr.message}`);
@@ -133,6 +135,8 @@ export async function createGoodsReceiptAction(input: CreateGoodsReceiptInput) {
 
   revalidatePath("/purchases");
   revalidatePath("/inventory");
+  revalidatePath("/suppliers");
+  revalidatePath("/reports");
   revalidatePath("/");
 
   return { success: true, receiptId: receipt.id, receiptNumber: receipt.receipt_number };

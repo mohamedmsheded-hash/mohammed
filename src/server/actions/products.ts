@@ -1,31 +1,29 @@
 "use server";
 
 import { z } from "zod";
-import { getAuthenticatedProfile } from "@/lib/supabase/auth";
+import { getAuthenticatedProfile, hasPermission } from "@/lib/supabase/auth";
 import { revalidatePath } from "next/cache";
 
 const UpdatePriceSchema = z.object({
   productId: z.string().uuid("معرف الصنف غير صحيح"),
-  priceType: z.enum(["SALE_PRICE", "REPLACEMENT_COST"]),
+  priceType: z.enum(["SALE_PRICE", "REPLACEMENT_COST", "WHOLESALE_PRICE", "SUPER_WHOLESALE_PRICE", "VIP_PRICE"]),
   newPrice: z.number().min(0, "السعر لا يمكن أن يكون سالباً"),
   reason: z.string().min(3, "يجب تحديد سبب تغيير السعر (مثال: زيادة أسعار المصنع)"),
-  userId: z.string().uuid().optional(),
 });
 
 export type UpdatePriceInput = z.input<typeof UpdatePriceSchema>;
 
-/**
- * Updates current product price and creates an immutable price history record.
- * Invariant: Updating current price NEVER changes historical invoices or historical COGS.
- */
 export async function updateProductPriceAction(input: UpdatePriceInput) {
   const validated = UpdatePriceSchema.parse(input);
   const { supabase, profile } = await getAuthenticatedProfile();
 
-  // 1. Fetch current price
+  if (!hasPermission(profile, "pricing_edit")) {
+    throw new Error("ليس لديك صلاحية تعديل أسعار بيع المواد");
+  }
+
   const { data: product, error: fetchErr } = await supabase
     .from("products")
-    .select("id, code, name_ar, current_sale_price, replacement_cost")
+    .select("id, code, name_ar, current_sale_price, replacement_cost, wholesale_price, super_wholesale_price, vip_price")
     .eq("id", validated.productId)
     .single();
 
@@ -33,16 +31,36 @@ export async function updateProductPriceAction(input: UpdatePriceInput) {
     throw new Error("لم يتم العثور على الصنف المحدد");
   }
 
-  const oldPrice =
-    validated.priceType === "SALE_PRICE"
-      ? product.current_sale_price
-      : product.replacement_cost;
+  let oldPrice = product.current_sale_price;
+  let updateData: Record<string, any> = { updated_at: new Date().toISOString() };
 
-  // 2. Insert into product_price_history (Immutable audit trail)
+  switch (validated.priceType) {
+    case "SALE_PRICE":
+      oldPrice = product.current_sale_price;
+      updateData.current_sale_price = validated.newPrice;
+      break;
+    case "REPLACEMENT_COST":
+      oldPrice = product.replacement_cost;
+      updateData.replacement_cost = validated.newPrice;
+      break;
+    case "WHOLESALE_PRICE":
+      oldPrice = product.wholesale_price;
+      updateData.wholesale_price = validated.newPrice;
+      break;
+    case "SUPER_WHOLESALE_PRICE":
+      oldPrice = product.super_wholesale_price;
+      updateData.super_wholesale_price = validated.newPrice;
+      break;
+    case "VIP_PRICE":
+      oldPrice = product.vip_price;
+      updateData.vip_price = validated.newPrice;
+      break;
+  }
+
   const { error: histErr } = await supabase.from("product_price_history").insert({
     product_id: validated.productId,
     price_type: validated.priceType,
-    old_price: oldPrice,
+    old_price: oldPrice || 0,
     new_price: validated.newPrice,
     reason: validated.reason,
     changed_by: profile.id,
@@ -52,12 +70,6 @@ export async function updateProductPriceAction(input: UpdatePriceInput) {
   if (histErr) {
     throw new Error(`فشل تسجيل سجل تغير السعر: ${histErr.message}`);
   }
-
-  // 3. Update current price on product table
-  const updateData =
-    validated.priceType === "SALE_PRICE"
-      ? { current_sale_price: validated.newPrice, updated_at: new Date().toISOString() }
-      : { replacement_cost: validated.newPrice, updated_at: new Date().toISOString() };
 
   const { error: updateErr } = await supabase
     .from("products")
@@ -70,19 +82,12 @@ export async function updateProductPriceAction(input: UpdatePriceInput) {
 
   revalidatePath("/products");
   revalidatePath("/inventory");
+  revalidatePath("/sales/new");
   revalidatePath("/");
 
-  return {
-    success: true,
-    productId: validated.productId,
-    oldPrice,
-    newPrice: validated.newPrice,
-  };
+  return { success: true, productId: validated.productId, oldPrice, newPrice: validated.newPrice };
 }
 
-/**
- * Creates a new product with construction material specifications
- */
 const CreateProductSchema = z.object({
   organization_id: z.string().uuid(),
   category_id: z.string().uuid("يجب اختيار تصنيف"),
@@ -94,8 +99,13 @@ const CreateProductSchema = z.object({
   steel_diameter_mm: z.number().nullable().optional(),
   nominal_weight_per_m: z.number().nullable().optional(),
   bag_weight_kg: z.number().nullable().optional(),
+  bars_per_ton: z.number().nullable().optional(),
+  default_warehouse_id: z.string().uuid().nullable().optional(),
   is_bulk: z.boolean().default(false),
   current_sale_price: z.number().min(0).default(0),
+  wholesale_price: z.number().min(0).default(0),
+  super_wholesale_price: z.number().min(0).default(0),
+  vip_price: z.number().min(0).default(0),
   replacement_cost: z.number().min(0).default(0),
   min_reorder_qty: z.number().min(0).default(0),
 });
@@ -108,6 +118,9 @@ export async function createProductAction(input: CreateProductInput) {
 
   if (validated.organization_id !== profile.organization_id) {
     throw new Error("لا يمكن إضافة صنف لمؤسسة أخرى");
+  }
+  if (!hasPermission(profile, "pricing_add_product")) {
+    throw new Error("ليس لديك صلاحية إضافة أصناف جديدة للكتالوج");
   }
 
   const { data, error } = await supabase
@@ -123,8 +136,13 @@ export async function createProductAction(input: CreateProductInput) {
       steel_diameter_mm: validated.steel_diameter_mm || null,
       nominal_weight_per_m: validated.nominal_weight_per_m || null,
       bag_weight_kg: validated.bag_weight_kg || null,
+      bars_per_ton: validated.bars_per_ton || null,
+      default_warehouse_id: validated.default_warehouse_id || null,
       is_bulk: validated.is_bulk,
       current_sale_price: validated.current_sale_price,
+      wholesale_price: validated.wholesale_price || Number((validated.current_sale_price * 0.985).toFixed(2)),
+      super_wholesale_price: validated.super_wholesale_price || Number((validated.current_sale_price * 0.97).toFixed(2)),
+      vip_price: validated.vip_price || Number((validated.current_sale_price * 0.96).toFixed(2)),
       replacement_cost: validated.replacement_cost,
       min_reorder_qty: validated.min_reorder_qty,
       is_active: true,
@@ -140,5 +158,6 @@ export async function createProductAction(input: CreateProductInput) {
   }
 
   revalidatePath("/products");
+  revalidatePath("/sales/new");
   return { success: true, product: data };
 }

@@ -8,6 +8,7 @@ interface StatusBadgeProps {
   status?: string;
   variant?: BadgeVariant;
   className?: string;
+  children?: React.ReactNode;
 }
 
 const variantStyles: Record<BadgeVariant, string> = {
@@ -33,9 +34,9 @@ const statusMap: Record<string, { label: string; variant: BadgeVariant }> = {
   RESTORE_TESTED: { label: "تم اختبار الاستعادة", variant: "blue" },
 };
 
-export function StatusBadge({ label, status, variant, className }: StatusBadgeProps) {
+export function StatusBadge({ label, status, variant, className, children }: StatusBadgeProps) {
   const resolved = status ? statusMap[status] : undefined;
-  const displayLabel = label || resolved?.label || status || "غير محدد";
+  const displayLabel = children || label || resolved?.label || status || "غير محدد";
   const displayVariant = variant || resolved?.variant || "gray";
 
   return (

@@ -47,7 +47,7 @@ export const navItems: NavItem[] = [
   { id: "suppliers", label: "الموردون", href: "/suppliers", icon: Building2 },
   { id: "finance", label: "الخزنة والحسابات", href: "/finance", icon: Wallet },
   { id: "expenses", label: "المصروفات", href: "/expenses", icon: CreditCard },
-  { id: "reports", label: "التقارير والتحليلات", href: "/reports", icon: BarChart3 },
+  { id: "reports", label: "التقارير والجرد", href: "/reports", icon: BarChart3, badge: "تقويم + PDF" },
   { id: "excel", label: "مركز Excel", href: "/excel", icon: FileUp, badge: "مهم" },
   { id: "users", label: "الموظفون والصلاحيات", href: "/users", icon: ShieldCheck },
   { id: "archive", label: "الأرشيف التاريخي", href: "/archive", icon: Archive },

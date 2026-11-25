@@ -1,349 +1,458 @@
 "use client";
 
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
 import Link from "next/link";
 import { useParams } from "next/navigation";
 import {
   Printer,
   ArrowRight,
-  Receipt,
-  Download,
   Building2,
+  Edit3,
+  MessageCircle,
+  Wallet,
   CheckCircle2,
-  Phone,
-  QrCode,
-  FileCheck,
+  XCircle,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { QrCodeSvg } from "@/components/ui/qr-code";
 import { formatCurrency, formatDate } from "@/lib/utils";
+import { buildWhatsAppUrl, formatInvoiceWhatsAppMessage } from "@/lib/whatsapp";
+import { createClient } from "@/lib/supabase/client";
+import { createReceiptVoucherAction } from "@/server/actions/finance";
+import { approveSalesInvoice, cancelSalesInvoiceAction } from "@/server/actions/sales";
 
-export default function InvoicePrintPage() {
+export default function InvoiceDetailPrintPage() {
   const params = useParams();
-  const invoiceId = params?.id as string || "INV-2026-0042";
-  const [printMode, setPrintMode] = useState<"A4" | "THERMAL">("A4");
+  const invoiceId = params?.id as string;
+  const [printMode, setPrintMode] = useState<"A4" | "A5" | "THERMAL">("A4");
+  const [invoice, setInvoice] = useState<any>(null);
+  const [org, setOrg] = useState<any>(null);
+  const [receipts, setReceipts] = useState<any[]>([]);
+  const [cashboxes, setCashboxes] = useState<any[]>([]);
+  const [paymentMethods, setPaymentMethods] = useState<any[]>([]);
+  const [loading, setLoading] = useState(true);
 
-  const invoiceData = {
-    invoice_number: invoiceId.startsWith("INV") ? invoiceId : "INV-2026-0042",
-    invoice_date: "2026-11-21",
-    customer_name: "شركة المعمار الحديث للمقاولات",
-    customer_phone: "01011223344",
-    customer_tax_id: "234-567-890",
-    customer_address: "التجمع الخامس - كمبوند زهرة العاصمة (قطعة 42B)",
-    warehouse_name: "ساحة تشوين حديد التسليح - المنطقة الصناعية",
-    payment_type: "CREDIT",
-    cashier_name: "سارة حسن عبد الرحمن",
-    approved_by_name: "أحمد عبد الله مصطفى (مدير الحسابات)",
-    driver_name: "محمد رجب عبد الله",
-    vehicle_plate: "ط س ر 7841",
-    lines: [
-      {
-        code: "PRD-STL-EZZ-10",
-        name: "حديد تسليح عز 10 مم مشرشر أطوال",
-        spec: "قطر 10 مم - وزن نظري 0.617 كجم/م",
-        unit: "طن",
-        quantity: 15.0,
-        unit_price: 42500,
-        total: 637500,
-      },
-      {
-        code: "PRD-STL-EZZ-12",
-        name: "حديد تسليح عز 12 مم مشرشر أطوال",
-        spec: "قطر 12 مم - وزن نظري 0.888 كجم/م",
-        unit: "طن",
-        quantity: 10.0,
-        unit_price: 42200,
-        total: 422000,
-      },
-    ],
-    subtotal: 1059500,
-    freight_charge: 3500,
-    discount: 0,
-    total_amount: 1063000,
-    paid_amount: 300000,
-    remaining_balance: 763000,
+  const [showPayModal, setShowPayModal] = useState(false);
+  const [payAmount, setPayAmount] = useState(0);
+  const [payMethodId, setPayMethodId] = useState("");
+  const [proofFile, setProofFile] = useState<File | null>(null);
+  const [payNote, setPayNote] = useState("");
+  const [busy, setBusy] = useState(false);
+
+  const loadInvoice = async () => {
+    setLoading(true);
+    const supabase = createClient();
+
+    const [{ data: inv }, { data: orgData }, { data: recData }, { data: boxes }, { data: methods }] =
+      await Promise.all([
+        supabase
+          .from("sales_invoices")
+          .select(
+            "*, customer:customers!sales_invoices_customer_id_fkey(id,name_ar,phone,tax_id,address), sub_customer:customers!sales_invoices_sub_customer_id_fkey(id,name_ar,phone), warehouse:warehouses(name_ar), lines:sales_invoice_lines(*, unit:units(name_ar))"
+          )
+          .eq("id", invoiceId)
+          .single(),
+        supabase.from("organizations").select("*").single(),
+        supabase.from("receipts").select("*").eq("sales_invoice_id", invoiceId).order("created_at", { ascending: false }),
+        supabase.from("cashboxes").select("id,name_ar,type").eq("is_active", true),
+        supabase.from("payment_methods").select("*").eq("is_active", true).order("sort_order"),
+      ]);
+
+    if (inv) {
+      inv.lines = (inv.lines || []).filter((l: any) => !l.is_superseded);
+      setInvoice(inv);
+      setPayAmount(Math.max(0, Number(inv.remaining_balance || 0)));
+    }
+    setOrg(orgData);
+    setReceipts(recData || []);
+    setCashboxes(boxes || []);
+    setPaymentMethods(methods || []);
+    if (methods?.[0]) setPayMethodId(methods[0].id);
+    setLoading(false);
   };
 
+  useEffect(() => {
+    if (invoiceId) void loadInvoice();
+  }, [invoiceId]);
+
+  const handleIssuePartialReceipt = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!invoice || payAmount <= 0) return;
+    setBusy(true);
+    try {
+      const supabase = createClient();
+      let proofUrl: string | null = null;
+      if (proofFile) {
+        const ext = proofFile.name.split(".").pop() || "jpg";
+        const path = `proofs/${Date.now()}.${ext}`;
+        const { error } = await supabase.storage.from("erp-documents").upload(path, proofFile);
+        if (error) throw error;
+        proofUrl = path;
+      }
+
+      const method = paymentMethods.find((m) => m.id === payMethodId);
+      await createReceiptVoucherAction({
+        organization_id: invoice.organization_id,
+        cashbox_id: method?.cashbox_id || cashboxes[0]?.id,
+        customer_id: invoice.customer_id,
+        sales_invoice_id: invoice.id,
+        payment_method_id: method?.id || null,
+        receipt_date: new Date().toISOString().slice(0, 10),
+        amount: payAmount,
+        payment_method: method?.code || "CASH",
+        proof_image_url: proofUrl,
+        requires_verification: Boolean(method?.requires_verification),
+        total_required_snapshot: Number(invoice.total_amount),
+        previously_paid_snapshot: Number(invoice.paid_amount),
+        notes: payNote || `دفعة سداد لفاتورة رقم ${invoice.invoice_number}`,
+      });
+
+      setShowPayModal(false);
+      await loadInvoice();
+      alert("تم إصدار إيصال الاستلام بنجاح!");
+    } catch (err: any) {
+      alert(err.message);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleShareWhatsApp = () => {
+    if (!invoice) return;
+    const customerDisplay =
+      invoice.print_customer_mode === "PARENT_ONLY" || !invoice.sub_customer
+        ? invoice.customer?.name_ar || "عميل نقدي"
+        : `${invoice.customer?.name_ar} (المستلم: ${invoice.sub_customer?.name_ar})`;
+
+    const msg = formatInvoiceWhatsAppMessage({
+      orgName: org?.name_ar,
+      docTypeLabel: "فاتورة مبيعات",
+      docNumber: invoice.invoice_number,
+      customerName: customerDisplay,
+      date: invoice.invoice_date,
+      totalAmount: Number(invoice.total_amount),
+      paidAmount: Number(invoice.paid_amount),
+      remainingAmount: Number(invoice.remaining_balance),
+      qrLink: typeof window !== "undefined" ? window.location.href : "",
+    });
+    window.open(buildWhatsAppUrl(invoice.customer?.phone, msg), "_blank");
+  };
+
+  if (loading) {
+    return <div className="min-h-screen flex items-center justify-center text-sm font-bold">جاري تحميل بيانات الفاتورة...</div>;
+  }
+  if (!invoice) {
+    return (
+      <div className="min-h-screen flex flex-col items-center justify-center gap-3">
+        <p className="font-bold text-rose-600">الفاتورة غير موجودة</p>
+        <Link href="/sales"><Button>العودة للمبيعات</Button></Link>
+      </div>
+    );
+  }
+
+  const displayCustomerName =
+    invoice.print_customer_mode === "PARENT_ONLY" || !invoice.sub_customer
+      ? invoice.customer?.name_ar || "عميل نقدي عام"
+      : `${invoice.customer?.name_ar || "عميل"} — المستلم: ${invoice.sub_customer?.name_ar}`;
+
+  const qrValue =
+    typeof window !== "undefined" ? `${window.location.origin}/sales/${invoice.id}` : `/sales/${invoice.id}`;
+
   return (
-    <div className="min-h-screen bg-gray-100 p-4 md:p-8 print:p-0 print:bg-white text-gray-900 font-sans">
-      {/* Top Action Bar (Hidden during print) */}
-      <div className="max-w-4xl mx-auto mb-6 flex flex-wrap items-center justify-between gap-4 print:hidden bg-white p-4 rounded-xl border border-gray-200 shadow-xs">
-        <Link
-          href="/sales"
-          className="flex items-center gap-1.5 text-xs font-bold text-gray-600 hover:text-gray-900"
-        >
+    <div className="min-h-screen bg-gray-100 p-4 md:p-8 print:p-0 print:bg-white text-gray-900">
+      {/* Toolbar */}
+      <div className="max-w-4xl mx-auto mb-6 flex flex-wrap items-center justify-between gap-3 print:hidden bg-white p-4 rounded-xl border border-gray-200 shadow-xs">
+        <Link href="/sales" className="flex items-center gap-1.5 text-xs font-bold text-gray-600 hover:text-gray-900">
           <ArrowRight className="w-4 h-4" />
-          <span>العودة لقائمة المبيعات</span>
+          <span>العودة للفواتير</span>
         </Link>
 
-        <div className="flex items-center gap-3">
+        <div className="flex flex-wrap items-center gap-2">
           <div className="flex bg-gray-100 p-1 rounded-lg text-xs font-semibold">
-            <button
-              onClick={() => setPrintMode("A4")}
-              className={`px-3 py-1 rounded-md transition-all ${
-                printMode === "A4"
-                  ? "bg-white text-gray-900 shadow-xs"
-                  : "text-gray-600 hover:text-gray-900"
-              }`}
-            >
-              فاتورة A4 رسمية
-            </button>
-            <button
-              onClick={() => setPrintMode("THERMAL")}
-              className={`px-3 py-1 rounded-md transition-all ${
-                printMode === "THERMAL"
-                  ? "bg-white text-gray-900 shadow-xs"
-                  : "text-gray-600 hover:text-gray-900"
-              }`}
-            >
-              إيصال كاشير (80 مم)
-            </button>
+            {(["A4", "A5", "THERMAL"] as const).map((m) => (
+              <button
+                key={m}
+                onClick={() => setPrintMode(m)}
+                className={`px-3 py-1 rounded-md transition-all ${
+                  printMode === m ? "bg-white text-gray-900 shadow-xs" : "text-gray-600"
+                }`}
+              >
+                {m === "A4" ? "ورق A4" : m === "A5" ? "نصف A5" : "ريسيت 80 مم"}
+              </button>
+            ))}
           </div>
 
-          <Button
-            onClick={() => window.print()}
-            className="bg-primary hover:bg-primary-hover text-white flex items-center gap-2 text-xs shadow-sm"
-          >
+          {invoice.status === "DRAFT" && (
+            <Button
+              size="sm"
+              variant="default"
+              onClick={async () => {
+                await approveSalesInvoice(invoice.id);
+                await loadInvoice();
+              }}
+            >
+              <CheckCircle2 className="w-4 h-4" />
+              <span>اعتماد الآن</span>
+            </Button>
+          )}
+
+          {invoice.status !== "CANCELLED" && (
+            <>
+              <Link href={`/sales/${invoice.id}/edit`}>
+                <Button size="sm" variant="soft">
+                  <Edit3 className="w-4 h-4" />
+                  <span>تعديل الفاتورة</span>
+                </Button>
+              </Link>
+              {Number(invoice.remaining_balance) > 0 && (
+                <Button size="sm" variant="dark" onClick={() => setShowPayModal(true)}>
+                  <Wallet className="w-4 h-4" />
+                  <span>إيصال دفعة</span>
+                </Button>
+              )}
+              <Button
+                size="sm"
+                variant="destructive"
+                onClick={async () => {
+                  const r = prompt("سبب الإلغاء:");
+                  if (r) {
+                    await cancelSalesInvoiceAction({ invoiceId: invoice.id, reason: r, refundCash: false });
+                    await loadInvoice();
+                  }
+                }}
+              >
+                <XCircle className="w-4 h-4" />
+                <span>إلغاء</span>
+              </Button>
+            </>
+          )}
+
+          <Button size="sm" variant="secondary" onClick={handleShareWhatsApp}>
+            <MessageCircle className="w-4 h-4 text-emerald-600" />
+            <span>واتساب</span>
+          </Button>
+
+          <Button size="sm" variant="default" onClick={() => window.print()}>
             <Printer className="w-4 h-4" />
-            <span>طباعة الفاتورة الآن</span>
+            <span>طباعة</span>
           </Button>
         </div>
       </div>
 
-      {/* Invoice Document Body */}
-      {printMode === "A4" ? (
-        /* A4 Full Official Invoice */
-        <div className="max-w-4xl mx-auto bg-white p-8 md:p-12 rounded-2xl border border-gray-200 shadow-lg print:border-none print:shadow-none print:p-6 print:max-w-none">
-          {/* Header */}
-          <div className="flex items-start justify-between border-b-2 border-primary pb-6 mb-6">
-            <div className="space-y-1">
-              <div className="flex items-center gap-2">
-                <div className="w-10 h-10 rounded-lg bg-orange-600 text-white flex items-center justify-center font-black text-xl">
-                  ن
-                </div>
-                <div>
-                  <h1 className="text-xl font-black text-gray-900">
-                    مؤسسة النصر لتجارة وتوزيع مواد البناء
-                  </h1>
-                  <p className="text-xs text-gray-500 font-semibold">
-                    وكيل معتمد لمصانع حديد التسليح والأسمنت والجبس والمحاجر
-                  </p>
-                </div>
-              </div>
-              <div className="text-xs text-gray-600 space-y-0.5 pt-2">
-                <div>المركز الرئيسي: طريق الواحات - المنطقة الصناعية - 6 أكتوبر</div>
-                <div>هاتف: 0233445566 | موبايل: 01012345678 / 01122334455</div>
-                <div>سجل تجاري: 109823 | بطاقة ضريبية: 492-381-900</div>
-              </div>
-            </div>
-
-            {/* Document Stamp & QR Box */}
-            <div className="text-left font-mono">
-              <div className="inline-block bg-orange-50 border border-orange-200 text-orange-950 px-3 py-1 rounded-md text-sm font-extrabold mb-2">
-                فاتورة مبيعات ضريبية
-              </div>
-              <div className="text-sm font-bold text-gray-900">{invoiceData.invoice_number}</div>
-              <div className="text-xs text-gray-500">{invoiceData.invoice_date}</div>
-              <div className="w-20 h-20 border border-gray-300 rounded-md mt-2 flex items-center justify-center bg-gray-50 text-gray-400">
-                <QrCode className="w-14 h-14 text-gray-800" />
-              </div>
-            </div>
+      {/* Document Sheet */}
+      {printMode === "THERMAL" ? (
+        <div className="max-w-[320px] mx-auto bg-white p-4 border border-gray-300 shadow-lg text-[11px] font-sans space-y-2.5">
+          <div className="text-center border-b border-dashed border-gray-400 pb-2">
+            <h2 className="font-black text-sm">{org?.name_ar || "شركه شديد لتجارة مواد البناء"}</h2>
+            <p className="text-gray-600">{org?.settings?.address}</p>
+            <p className="font-bold">هاتف: {org?.settings?.hotline}</p>
           </div>
-
-          {/* Client & Dispatch Info */}
-          <div className="grid grid-cols-2 gap-6 bg-gray-50 p-4 rounded-xl border border-gray-200 text-xs mb-6">
-            <div className="space-y-1">
-              <span className="font-bold text-gray-700 block">بيانات العميل / المقاول:</span>
-              <div className="text-sm font-extrabold text-gray-900">{invoiceData.customer_name}</div>
-              <div className="text-gray-600">هاتف: {invoiceData.customer_phone}</div>
-              <div className="text-gray-600">موقع التسليم: {invoiceData.customer_address}</div>
-              {invoiceData.customer_tax_id && (
-                <div className="text-gray-600">رقم التسجيل الضريبي: {invoiceData.customer_tax_id}</div>
+          <div className="space-y-1 border-b border-dashed border-gray-400 pb-2">
+            <div><strong>فاتورة:</strong> {invoice.invoice_number}</div>
+            <div><strong>التاريخ:</strong> {formatDate(invoice.invoice_date)}</div>
+            <div><strong>العميل:</strong> {displayCustomerName}</div>
+            <div><strong>الحالة:</strong> {invoice.status}</div>
+          </div>
+          <table className="w-full text-right">
+            <thead>
+              <tr className="border-b border-gray-400">
+                <th className="py-1">الصنف</th>
+                <th className="py-1 text-center">الكمية</th>
+                <th className="py-1 text-left">الإجمالي</th>
+              </tr>
+            </thead>
+            <tbody>
+              {invoice.lines.map((l: any) => (
+                <tr key={l.id} className="border-b border-gray-200">
+                  <td className="py-1">
+                    {l.product_name_snap}
+                    {l.bars_count ? <span className="block text-[9px] text-gray-500">({l.bars_count} سيخ)</span> : null}
+                  </td>
+                  <td className="py-1 text-center">{l.entered_quantity} {l.unit?.name_ar}</td>
+                  <td className="py-1 text-left font-bold">{formatCurrency(Number(l.total_line_amount))}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+          <div className="space-y-1 border-t border-dashed border-gray-400 pt-2 font-bold">
+            <div className="flex justify-between"><span>الإجمالي:</span><span>{formatCurrency(Number(invoice.total_amount))}</span></div>
+            <div className="flex justify-between"><span>المدفوع:</span><span>{formatCurrency(Number(invoice.paid_amount))}</span></div>
+            <div className="flex justify-between"><span>المتبقي:</span><span>{formatCurrency(Number(invoice.remaining_balance))}</span></div>
+          </div>
+          <div className="flex flex-col items-center pt-2 border-t border-dashed border-gray-400">
+            <QrCodeSvg value={qrValue} size={96} />
+            <span className="text-[9px] text-gray-500 mt-1">امسح الكود لمراجعة الفاتورة</span>
+          </div>
+        </div>
+      ) : (
+        <div className={`${printMode === "A5" ? "max-w-2xl" : "max-w-4xl"} mx-auto bg-white p-8 rounded-2xl border border-gray-200 shadow-lg print:border-none print:shadow-none print:p-4`}>
+          {/* Header */}
+          <div className="flex items-start justify-between border-b-2 border-brand pb-5 mb-6">
+            <div>
+              <div className="flex items-center gap-3">
+                <div className="w-11 h-11 rounded-xl bg-brand text-white flex items-center justify-center font-black text-xl">ش</div>
+                <div>
+                  <h1 className="text-xl font-black text-gray-900">{org?.name_ar || "شركه شديد لتجارة مواد البناء"}</h1>
+                  <p className="text-xs text-gray-500">{org?.settings?.address} | هاتف: {org?.settings?.hotline}</p>
+                </div>
+              </div>
+              {org?.commercial_reg && (
+                <p className="text-[11px] text-gray-500 mt-2">سجل تجاري: {org.commercial_reg} | بطاقة ضريبية: {org.tax_number}</p>
               )}
             </div>
 
-            <div className="space-y-1 text-left font-mono">
-              <span className="font-bold text-gray-700 block font-sans text-right">بيانات الصرف والنقل:</span>
-              <div className="text-gray-800 text-right font-sans">
-                المخزن المصدر: <span className="font-bold">{invoiceData.warehouse_name}</span>
+            <div className="flex items-center gap-4">
+              <div className="text-left">
+                <span className="text-xs font-extrabold text-brand block">فاتورة مبيعات</span>
+                <strong className="text-lg font-black block">{invoice.invoice_number}</strong>
+                <span className="text-xs text-gray-500 block">التاريخ: {formatDate(invoice.invoice_date)}</span>
               </div>
-              <div className="text-gray-800 text-right font-sans">
-                السائق واللوحة: <span className="font-bold">{invoiceData.driver_name} ({invoiceData.vehicle_plate})</span>
-              </div>
-              <div className="text-gray-800 text-right font-sans">
-                طريقة السداد: <span className="font-bold text-primary">حساب آجل (CREDIT)</span>
-              </div>
-              <div className="text-gray-800 text-right font-sans">
-                المسؤول: <span>{invoiceData.cashier_name}</span>
-              </div>
+              <QrCodeSvg value={qrValue} size={78} />
             </div>
           </div>
 
-          {/* Items Table */}
-          <div className="border border-gray-200 rounded-xl overflow-hidden mb-6">
-            <table className="w-full text-right text-xs">
-              <thead className="bg-gray-100 text-gray-700 font-bold border-b border-gray-200">
-                <tr>
-                  <th className="py-3 px-4 w-12 text-center">م</th>
-                  <th className="py-3 px-4">كود وبيان الصنف ومواصفاته</th>
-                  <th className="py-3 px-4 text-center">الوحدة</th>
-                  <th className="py-3 px-4 text-center">الكمية</th>
-                  <th className="py-3 px-4 text-left font-mono">سعر الوحدة</th>
-                  <th className="py-3 px-4 text-left font-mono">الإجمالي الصافي</th>
+          {invoice.status === "CANCELLED" && (
+            <div className="mb-4 p-3 bg-rose-50 border border-rose-200 rounded-xl text-rose-800 text-xs font-bold">
+              ⚠️ هذه الفاتورة ملغاة — السبب: {invoice.cancel_reason || "-"}
+            </div>
+          )}
+
+          {/* Customer & Warehouse Info */}
+          <div className="grid grid-cols-2 gap-4 bg-gray-50 p-4 rounded-xl border border-gray-200 mb-6 text-xs">
+            <div className="space-y-1">
+              <div><strong className="text-gray-500">العميل:</strong> <span className="font-bold">{displayCustomerName}</span></div>
+              <div><strong className="text-gray-500">الهاتف:</strong> {invoice.customer?.phone || "-"}</div>
+              <div><strong className="text-gray-500">العنوان:</strong> {invoice.customer?.address || "-"}</div>
+            </div>
+            <div className="space-y-1">
+              <div><strong className="text-gray-500">المخزن الصادر:</strong> {invoice.warehouse?.name_ar}</div>
+              <div><strong className="text-gray-500">نوع الدفع:</strong> {invoice.payment_type}</div>
+              <div><strong className="text-gray-500">الحالة:</strong> {invoice.status}</div>
+            </div>
+          </div>
+
+          {/* Lines Table */}
+          <table className="w-full text-right text-xs border-collapse mb-6">
+            <thead>
+              <tr className="bg-nav text-white">
+                <th className="p-2.5 rounded-tr-lg">#</th>
+                <th className="p-2.5">الصنف والمواصفات</th>
+                <th className="p-2.5 text-center">الكمية / الوحدة</th>
+                <th className="p-2.5 text-center">الأسياخ / الوزن</th>
+                <th className="p-2.5 text-center">السعر</th>
+                <th className="p-2.5 text-left rounded-tl-lg">الإجمالي</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-gray-200 border border-gray-200">
+              {invoice.lines.map((l: any, idx: number) => (
+                <tr key={l.id}>
+                  <td className="p-2.5 font-bold text-gray-500">{idx + 1}</td>
+                  <td className="p-2.5 font-bold">
+                    {l.product_name_snap}
+                    {l.scrap_reason && <span className="block text-[10px] text-amber-700">ملاحظة التالف: {l.scrap_reason}</span>}
+                  </td>
+                  <td className="p-2.5 text-center font-bold">{l.entered_quantity} {l.unit?.name_ar}</td>
+                  <td className="p-2.5 text-center text-[11px] text-gray-600">
+                    {l.bars_count ? `${l.bars_count} سيخ` : ""}
+                    {l.bars_count && l.weight_kg ? " / " : ""}
+                    {l.weight_kg ? `${l.weight_kg} كجم` : ""}
+                    {!l.bars_count && !l.weight_kg && "-"}
+                  </td>
+                  <td className="p-2.5 text-center">{formatCurrency(Number(l.unit_price_snap))}</td>
+                  <td className="p-2.5 text-left font-black">{formatCurrency(Number(l.total_line_amount))}</td>
                 </tr>
-              </thead>
-              <tbody className="divide-y divide-gray-100 font-mono">
-                {invoiceData.lines.map((line, idx) => (
-                  <tr key={idx} className="hover:bg-gray-50/50">
-                    <td className="py-3 px-4 text-center font-bold text-gray-500 font-sans">
-                      {idx + 1}
-                    </td>
-                    <td className="py-3 px-4 font-sans">
-                      <div className="font-extrabold text-gray-900 text-sm">{line.name}</div>
-                      <div className="text-gray-500 text-[11px] font-mono">{line.code} | {line.spec}</div>
-                    </td>
-                    <td className="py-3 px-4 text-center font-bold font-sans">{line.unit}</td>
-                    <td className="py-3 px-4 text-center font-bold text-sm text-gray-900">
-                      {line.quantity.toFixed(2)}
-                    </td>
-                    <td className="py-3 px-4 text-left text-gray-700">
-                      {formatCurrency(line.unit_price)}
-                    </td>
-                    <td className="py-3 px-4 text-left font-bold text-sm text-gray-900">
-                      {formatCurrency(line.total)}
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
+              ))}
+            </tbody>
+          </table>
 
-          {/* Financial Totals */}
-          <div className="flex flex-col sm:flex-row items-start justify-between gap-6 mb-8">
-            <div className="text-xs text-gray-500 max-w-sm space-y-1">
-              <div className="font-bold text-gray-700">شروط وإقرارات الاستلام:</div>
-              <p className="leading-relaxed">
-                استلمت أنا الموقع أدناه البضاعة المبينة بعاليه كاملة وسليمة ومطابقة للمواصفات والأطوال والأوزان، وتعتبر هذه الفاتورة إقراراً قاطعاً بالمديونية واجبة الأداء.
-              </p>
+          {/* Summary Box */}
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-6 items-start">
+            <div className="space-y-2 text-xs">
+              <div className="p-3 bg-gray-50 rounded-xl border border-gray-200">
+                <strong className="block mb-1">ملاحظات:</strong>
+                <p className="text-gray-600">{invoice.notes || "لا توجد ملاحظات"}</p>
+              </div>
+              {receipts.length > 0 && (
+                <div className="p-3 bg-emerald-50/50 rounded-xl border border-emerald-200">
+                  <strong className="block mb-1 text-emerald-900">إيصالات السداد المرتبطة:</strong>
+                  {receipts.map((r) => (
+                    <div key={r.id} className="flex justify-between py-0.5 text-[11px]">
+                      <span>{r.receipt_number} ({r.payment_method}) {r.verification_status === "PENDING_REVIEW" ? "⏳ قيد المراجعة" : ""}</span>
+                      <strong className="text-emerald-800">{formatCurrency(Number(r.amount))}</strong>
+                    </div>
+                  ))}
+                </div>
+              )}
             </div>
 
-            <div className="w-full sm:w-80 bg-gray-50 p-4 rounded-xl border border-gray-200 text-xs space-y-2 font-mono">
-              <div className="flex justify-between text-gray-600">
-                <span className="font-sans">مجموع البنود:</span>
-                <span>{formatCurrency(invoiceData.subtotal)}</span>
+            <div className="bg-gray-50 p-4 rounded-xl border border-gray-200 space-y-2 text-xs">
+              <div className="flex justify-between"><span>المجموع الفرعي:</span><strong>{formatCurrency(Number(invoice.subtotal))}</strong></div>
+              <div className="flex justify-between"><span>الخصم:</span><strong>{formatCurrency(Number(invoice.discount_amount))}</strong></div>
+              <div className="flex justify-between"><span>النولون والمشال:</span><strong>{formatCurrency(Number(invoice.freight_charge))}</strong></div>
+              <div className="flex justify-between text-base font-black border-t border-gray-300 pt-2 text-brand">
+                <span>الإجمالي النهائي:</span>
+                <span>{formatCurrency(Number(invoice.total_amount))}</span>
               </div>
-              <div className="flex justify-between text-gray-600">
-                <span className="font-sans">نولون ونقل للموقع:</span>
-                <span>{formatCurrency(invoiceData.freight_charge)}</span>
+              <div className="flex justify-between text-emerald-700 font-bold">
+                <span>إجمالي المدفوع:</span>
+                <span>{formatCurrency(Number(invoice.paid_amount))}</span>
               </div>
-              <div className="flex justify-between text-gray-600">
-                <span className="font-sans">خصم تجاري معتمد:</span>
-                <span>{formatCurrency(invoiceData.discount)}</span>
-              </div>
-              <div className="flex justify-between text-base font-extrabold text-gray-900 pt-2 border-t border-gray-200">
-                <span className="font-sans">صافي الفاتورة:</span>
-                <span className="text-primary">{formatCurrency(invoiceData.total_amount)}</span>
-              </div>
-              <div className="flex justify-between text-gray-700 pt-1 border-t border-dashed border-gray-200">
-                <span className="font-sans">المسدد نقداً:</span>
-                <span className="text-emerald-700 font-bold">{formatCurrency(invoiceData.paid_amount)}</span>
-              </div>
-              <div className="flex justify-between text-sm font-bold text-gray-900">
-                <span className="font-sans text-rose-700">المتبقي على الحساب:</span>
-                <span className="text-rose-700">{formatCurrency(invoiceData.remaining_balance)}</span>
-              </div>
-            </div>
-          </div>
-
-          {/* Signatures Footer */}
-          <div className="grid grid-cols-4 gap-4 text-center text-xs border-t-2 border-gray-200 pt-6">
-            <div>
-              <div className="text-gray-500 mb-8 font-semibold">أمين المخزن المسلّم</div>
-              <div className="border-t border-dashed border-gray-400 pt-1 font-bold text-gray-800">
-                التوقيع: .....................
-              </div>
-            </div>
-            <div>
-              <div className="text-gray-500 mb-8 font-semibold">السائق الناقل</div>
-              <div className="border-t border-dashed border-gray-400 pt-1 font-bold text-gray-800">
-                {invoiceData.driver_name}
-              </div>
-            </div>
-            <div>
-              <div className="text-gray-500 mb-8 font-semibold">مدير الحسابات</div>
-              <div className="border-t border-dashed border-gray-400 pt-1 font-bold text-gray-800">
-                معتمد إلكترونياً
-              </div>
-            </div>
-            <div>
-              <div className="text-gray-500 mb-8 font-semibold">توقيع المستلم بالموقع</div>
-              <div className="border-t border-dashed border-gray-400 pt-1 font-bold text-gray-800">
-                التوقيع / الختم: ............
+              <div className="flex justify-between text-rose-600 font-bold">
+                <span>الرصيد المتبقي:</span>
+                <span>{formatCurrency(Number(invoice.remaining_balance))}</span>
               </div>
             </div>
           </div>
         </div>
-      ) : (
-        /* 80mm Thermal Cashier Receipt */
-        <div className="max-w-[340px] mx-auto bg-white p-4 rounded-xl border border-gray-300 shadow-md font-mono text-xs text-gray-900 print:shadow-none print:border-none print:max-w-full">
-          <div className="text-center space-y-1 border-b border-dashed border-gray-300 pb-3 mb-3">
-            <h2 className="font-black text-sm">مؤسسة النصر لمواد البناء</h2>
-            <p className="text-[10px] text-gray-500">طريق الواحات - 6 أكتوبر | ت: 0233445566</p>
-            <p className="text-[10px] text-gray-500">س.ت: 109823 | ب.ض: 492-381-900</p>
-            <div className="font-bold text-xs pt-1">{invoiceData.invoice_number}</div>
-            <div className="text-[10px] text-gray-500">{invoiceData.invoice_date}</div>
-          </div>
+      )}
 
-          <div className="text-[11px] space-y-0.5 border-b border-dashed border-gray-300 pb-2 mb-2 font-sans">
-            <div>العميل: <span className="font-bold">{invoiceData.customer_name}</span></div>
-            <div>المخزن: {invoiceData.warehouse_name}</div>
-            <div>الكاشير: {invoiceData.cashier_name}</div>
-          </div>
-
-          <div className="space-y-2 border-b border-dashed border-gray-300 pb-3 mb-3">
-            {invoiceData.lines.map((l, i) => (
-              <div key={i} className="text-[11px]">
-                <div className="font-bold font-sans">{l.name}</div>
-                <div className="flex justify-between text-gray-600">
-                  <span>{l.quantity} {l.unit} × {l.unit_price}</span>
-                  <span className="font-bold text-gray-900">{formatCurrency(l.total)}</span>
-                </div>
-              </div>
-            ))}
-          </div>
-
-          <div className="space-y-1 text-xs border-b border-dashed border-gray-300 pb-3 mb-3">
-            <div className="flex justify-between">
-              <span>المجموع:</span>
-              <span>{formatCurrency(invoiceData.subtotal)}</span>
+      {/* Partial/Full Payment Receipt Modal */}
+      {showPayModal && (
+        <div className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4 print:hidden">
+          <form onSubmit={handleIssuePartialReceipt} className="bg-white rounded-2xl p-6 max-w-md w-full space-y-4 shadow-2xl">
+            <h3 className="text-base font-extrabold">إصدار إيصال استلام دفعة (جزئي / كلي)</h3>
+            <div className="p-3 bg-gray-50 rounded-xl text-xs space-y-1">
+              <div>إجمالي الفاتورة: <strong>{formatCurrency(Number(invoice.total_amount))}</strong></div>
+              <div>المدفوع سابقاً: <strong>{formatCurrency(Number(invoice.paid_amount))}</strong></div>
+              <div>المتبقي الحالي: <strong className="text-rose-600">{formatCurrency(Number(invoice.remaining_balance))}</strong></div>
             </div>
-            {invoiceData.freight_charge > 0 && (
-              <div className="flex justify-between">
-                <span>النولون:</span>
-                <span>{formatCurrency(invoiceData.freight_charge)}</span>
-              </div>
-            )}
-            <div className="flex justify-between font-black text-sm pt-1 border-t border-gray-200">
-              <span>الإجمالي الصافي:</span>
-              <span>{formatCurrency(invoiceData.total_amount)}</span>
+            <div>
+              <label className="block text-xs font-bold mb-1">المبلغ المدفوع الآن</label>
+              <input
+                type="number"
+                step="0.01"
+                max={Number(invoice.remaining_balance)}
+                required
+                value={payAmount}
+                onChange={(e) => setPayAmount(Number(e.target.value))}
+                className="w-full h-10 px-3 border rounded-lg font-extrabold"
+              />
             </div>
-            <div className="flex justify-between font-bold text-emerald-700">
-              <span>المدفوع:</span>
-              <span>{formatCurrency(invoiceData.paid_amount)}</span>
+            <div>
+              <label className="block text-xs font-bold mb-1">طريقة الدفع</label>
+              <select
+                value={payMethodId}
+                onChange={(e) => setPayMethodId(e.target.value)}
+                className="w-full h-10 px-3 border rounded-lg text-xs font-bold"
+              >
+                {paymentMethods.map((m) => (
+                  <option key={m.id} value={m.id}>{m.name_ar}</option>
+                ))}
+              </select>
             </div>
-            <div className="flex justify-between font-bold text-rose-700">
-              <span>المتبقي:</span>
-              <span>{formatCurrency(invoiceData.remaining_balance)}</span>
+            <div>
+              <label className="block text-xs font-bold mb-1">صورة التحويل / الإيصال (اختياري)</label>
+              <input type="file" accept="image/*" onChange={(e) => setProofFile(e.target.files?.[0] || null)} className="text-xs w-full" />
             </div>
-          </div>
-
-          <div className="text-center space-y-2 pt-1">
-            <div className="w-20 h-20 mx-auto flex items-center justify-center border border-gray-300 rounded-md">
-              <QrCode className="w-16 h-16 text-gray-800" />
+            <div>
+              <label className="block text-xs font-bold mb-1">ملاحظات</label>
+              <input type="text" value={payNote} onChange={(e) => setPayNote(e.target.value)} className="w-full h-9 px-3 border rounded-lg text-xs" />
             </div>
-            <p className="text-[10px] text-gray-500 font-sans">
-              شكراً لتعاملكم معنا | البضاعة التي تخرج سليمة ومطابقة لا ترد بعد 14 يوماً
-            </p>
-          </div>
+            <div className="flex justify-end gap-2 pt-2">
+              <Button type="button" variant="outline" onClick={() => setShowPayModal(false)}>إلغاء</Button>
+              <Button type="submit" disabled={busy}>{busy ? "جاري الحفظ..." : "إصدار الإيصال"}</Button>
+            </div>
+          </form>
         </div>
       )}
     </div>

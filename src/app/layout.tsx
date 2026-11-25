@@ -2,8 +2,9 @@ import type { Metadata } from "next";
 import "./globals.css";
 
 export const metadata: Metadata = {
-  title: "شركه شديد",
+  title: "شركه شديد لتجارة مواد البناء — منظومة الإدارة المتكاملة",
   description: "نظام شامل ومتكامل لإدارة مخازن مواد البناء، المبيعات، المشتريات، وتكلفة المخزون والحسابات",
+  manifest: "/manifest.json",
 };
 
 export default function RootLayout({
