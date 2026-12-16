@@ -9,23 +9,36 @@ import {
   Image as ImageIcon,
   ArrowDownLeft,
   ArrowUpRight,
-  Lock,
+  Upload,
 } from "lucide-react";
 import { AppShell } from "@/components/layout/app-shell";
 import { StatCard } from "@/components/ui/stat-card";
 import { Button } from "@/components/ui/button";
+import { NumericInput } from "@/components/ui/numeric-input";
+import { PanelDialog } from "@/components/ui/panel-dialog";
 import { formatCurrency, formatDate } from "@/lib/utils";
 import { createClient } from "@/lib/supabase/client";
+import { useRealtimeRefresh } from "@/lib/supabase/realtime";
 import {
   verifyReceiptTransferAction,
-  closeCashSessionAction,
   createReceiptVoucherAction,
   createPaymentVoucherAction,
 } from "@/server/actions/finance";
+import { useShell } from "@/components/layout/shell-context";
 
-const ORG_ID = "a0000000-0000-0000-0000-000000000001";
+function formatCashMovementNoteAr(notes: string | null | undefined): string {
+  const raw = String(notes || "-");
+  return raw
+    .replace(/\(MAINTENANCE\)/g, "(صيانة شاحنات ومعدات)")
+    .replace(/\(UTILITIES\)/g, "(كهرباء ومياه ومرافق)")
+    .replace(/\(RENT\)/g, "(إيجار مخازن ومقرات)")
+    .replace(/\(SALARIES\)/g, "(رواتب وعمالة)")
+    .replace(/\(BUFFET\)/g, "(بوفيه وضيافة)")
+    .replace(/\(GENERAL\)/g, "(مصروفات عامة)");
+}
 
 export default function FinancePage() {
+  const { organizationId, userAccess } = useShell();
   const [activeTab, setActiveTab] = useState<"CASHBOXES" | "PENDING_VERIFICATION" | "LEDGER">("CASHBOXES");
   const [cashboxes, setCashboxes] = useState<any[]>([]);
   const [movements, setMovements] = useState<any[]>([]);
@@ -48,10 +61,12 @@ export default function FinancePage() {
   const [paySupId, setPaySupId] = useState("");
   const [payBoxId, setPayBoxId] = useState("");
   const [payAmount, setPayAmount] = useState(0);
+  const [payDirection, setPayDirection] = useState<"PAYMENT" | "REFUND">("PAYMENT");
   const [payNotes, setPayNotes] = useState("");
 
-  const loadFinance = async () => {
-    setLoading(true);
+
+  const loadFinance = async (silent = true) => {
+    if (!silent) setLoading(true);
     const supabase = createClient();
     const [
       { data: boxes },
@@ -61,7 +76,7 @@ export default function FinancePage() {
       { data: sups },
       { data: methods },
     ] = await Promise.all([
-      supabase.from("cashboxes").select("*").eq("is_active", true).order("name_ar"),
+      supabase.from("cashboxes").select("*").eq("is_active", true).order("current_balance", { ascending: false }),
       supabase.from("cash_movements").select("*, cashbox:cashboxes(name_ar)").order("created_at", { ascending: false }).limit(50),
       supabase.from("receipts").select("*, customer:customers(name_ar)").eq("verification_status", "PENDING_REVIEW").order("created_at", { ascending: false }),
       supabase.from("customers").select("id,name_ar").is("parent_customer_id", null).eq("is_active", true),
@@ -75,12 +90,21 @@ export default function FinancePage() {
     setCustomers(custs || []);
     setSuppliers(sups || []);
     setPaymentMethods(methods || []);
-    if (boxes?.[0]) setPayBoxId(boxes[0].id);
+    if (boxes?.[0]) {
+      const positive = boxes.find((b: any) => Number(b.current_balance || 0) > 0);
+      setPayBoxId((positive || boxes[0]).id);
+    }
     if (methods?.[0]) setRecMethodId(methods[0].id);
     if (custs?.[0]) setRecCustId(custs[0].id);
     if (sups?.[0]) setPaySupId(sups[0].id);
     setLoading(false);
   };
+
+  useRealtimeRefresh(
+    ["cashboxes", "cash_movements", "receipts", "customers", "suppliers", "payment_methods", "payments", "expenses"],
+    () => loadFinance(true),
+    () => !showReceiptModal && !showPayModal && !busy
+  );
 
   useEffect(() => {
     void loadFinance();
@@ -114,9 +138,9 @@ export default function FinancePage() {
               <ArrowDownLeft className="w-4 h-4" />
               <span>سند قبض جديد</span>
             </Button>
-            <Button variant="secondary" onClick={() => setShowPayModal(true)}>
+            <Button variant="secondary" onClick={() => { setPayDirection("PAYMENT"); setShowPayModal(true); }}>
               <ArrowUpRight className="w-4 h-4" />
-              <span>سند صرف لمورد</span>
+              <span>سند صرف / استرداد مورد</span>
             </Button>
           </div>
         </div>
@@ -151,6 +175,11 @@ export default function FinancePage() {
         </div>
 
         {activeTab === "CASHBOXES" && (
+          cashboxes.length === 0 ? (
+            <div className="bg-surface border border-border rounded-card p-8 text-center text-xs text-muted shadow-card">
+              لا توجد خزائن أو حسابات بنكية نشطة مسجلة حالياً. يمكنك إضافتها أو ربطها من صفحة الإعدادات.
+            </div>
+          ) : (
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
             {cashboxes.map((box) => (
               <div key={box.id} className="bg-surface border border-border rounded-card p-5 space-y-3 shadow-card">
@@ -161,28 +190,10 @@ export default function FinancePage() {
                   </div>
                   <strong className="text-xl font-black text-brand">{formatCurrency(Number(box.current_balance))}</strong>
                 </div>
-                <Button
-                  size="sm"
-                  variant="outline"
-                  onClick={async () => {
-                    const actualStr = prompt(`جرد وإغلاق وردية (${box.name_ar})\nالرصيد المسجل: ${box.current_balance}\nاكتب الرصيد الفعلي المعدود الآن:`);
-                    if (actualStr === null) return;
-                    await closeCashSessionAction({
-                      organization_id: ORG_ID,
-                      cashbox_id: box.id,
-                      expected_cash: Number(box.current_balance),
-                      actual_cash_counted: Number(actualStr),
-                      notes: "إغلاق ومطابقة وردية",
-                    });
-                    alert("تم تسجيل إغلاق الوردية بنجاح");
-                  }}
-                >
-                  <Lock className="w-3.5 h-3.5" />
-                  <span>جرد وإغلاق وردية</span>
-                </Button>
               </div>
             ))}
           </div>
+          )
         )}
 
         {activeTab === "PENDING_VERIFICATION" && (
@@ -210,9 +221,11 @@ export default function FinancePage() {
                     onClick={async () => {
                       setBusy(true);
                       try {
-                        await verifyReceiptTransferAction({ receiptId: r.id, decision: "APPROVED" });
+                        const res = await verifyReceiptTransferAction({ receiptId: r.id, decision: "APPROVED" });
+                        if (!res.success) { alert(res.message); return; }
                         await loadFinance();
-                      } finally { setBusy(false); }
+                      } catch (error: any) { alert(error.message || "تعذر اعتماد التحويل."); }
+                      finally { setBusy(false); }
                     }}
                   >
                     <CheckCircle2 className="w-4 h-4" />
@@ -227,9 +240,11 @@ export default function FinancePage() {
                       if (!note) return;
                       setBusy(true);
                       try {
-                        await verifyReceiptTransferAction({ receiptId: r.id, decision: "REJECTED", reviewNote: note });
+                        const res = await verifyReceiptTransferAction({ receiptId: r.id, decision: "REJECTED", reviewNote: note });
+                        if (!res.success) { alert(res.message); return; }
                         await loadFinance();
-                      } finally { setBusy(false); }
+                      } catch (error: any) { alert(error.message || "تعذر رفض التحويل."); }
+                      finally { setBusy(false); }
                     }}
                   >
                     <XCircle className="w-4 h-4" />
@@ -259,7 +274,7 @@ export default function FinancePage() {
                     <td className="p-3">{formatDate(m.created_at)}</td>
                     <td className="p-3 font-bold">{m.cashbox?.name_ar}</td>
                     <td className="p-3">{m.movement_type === "RECEIPT" ? "قبض (+)" : "صرف (-)"}</td>
-                    <td className="p-3">{m.notes}</td>
+                    <td className="p-3">{formatCashMovementNoteAr(m.notes)}</td>
                     <td className={`p-3 text-left font-black ${m.movement_type === "RECEIPT" ? "text-emerald-700" : "text-rose-600"}`}>
                       {formatCurrency(Number(m.amount))}
                     </td>
@@ -282,7 +297,7 @@ export default function FinancePage() {
 
       {/* New Receipt Modal */}
       {showReceiptModal && (
-        <div className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4">
+        <PanelDialog ariaLabelledBy="finance-receipt-title" onClose={() => setShowReceiptModal(false)} panelClassName="w-full max-w-md">
           <form
             onSubmit={async (e) => {
               e.preventDefault();
@@ -293,12 +308,13 @@ export default function FinancePage() {
                 if (recProof) {
                   const ext = recProof.name.split(".").pop() || "jpg";
                   const p = `proofs/${Date.now()}.${ext}`;
-                  await supabase.storage.from("erp-documents").upload(p, recProof);
+                  const { error } = await supabase.storage.from("erp-documents").upload(p, recProof);
+                  if (error) throw new Error(`فشل رفع صورة الإيصال: ${error.message}`);
                   proofUrl = p;
                 }
                 const m = paymentMethods.find((x) => x.id === recMethodId);
-                await createReceiptVoucherAction({
-                  organization_id: ORG_ID,
+                const recRes = await createReceiptVoucherAction({
+                  organization_id: organizationId,
                   cashbox_id: m?.cashbox_id || cashboxes[0]?.id,
                   customer_id: recCustId || null,
                   payment_method_id: m?.id || null,
@@ -309,14 +325,15 @@ export default function FinancePage() {
                   requires_verification: Boolean(m?.requires_verification),
                   notes: recNotes,
                 });
+                if (!recRes.success) { alert(recRes.message); return; }
                 setShowReceiptModal(false);
                 await loadFinance();
               } catch (err: any) { alert(err.message); }
               finally { setBusy(false); }
             }}
-            className="bg-white rounded-2xl p-6 max-w-md w-full space-y-3 text-xs"
+            className="max-h-[calc(100dvh-2rem)] w-full space-y-3 overflow-y-auto rounded-2xl bg-white p-6 text-xs shadow-2xl"
           >
-            <h3 className="font-extrabold text-base">سند قبض نقدي / تحويل</h3>
+            <h3 id="finance-receipt-title" className="font-extrabold text-base">سند قبض نقدي / تحويل</h3>
             <div>
               <label className="block font-bold mb-1">العميل</label>
               <select value={recCustId} onChange={(e) => setRecCustId(e.target.value)} className="w-full h-9 px-2 border rounded-lg font-bold">
@@ -330,12 +347,22 @@ export default function FinancePage() {
               </select>
             </div>
             <div>
-              <label className="block font-bold mb-1">المبلغ</label>
-              <input type="number" step="0.01" required value={recAmount} onChange={(e) => setRecAmount(Number(e.target.value))} className="w-full h-9 px-2 border rounded-lg font-black" />
+              <label htmlFor="finance-receipt-amount" className="block font-bold mb-1">المبلغ *</label>
+              <NumericInput id="finance-receipt-amount" min="0.01" step="0.01" required value={recAmount} onChange={(e) => setRecAmount(Number(e.target.value))} className="w-full h-9 px-2 border rounded-lg font-black" />
             </div>
             <div>
-              <label className="block font-bold mb-1">صورة التحويل / الإيصال</label>
-              <input type="file" accept="image/*" onChange={(e) => setRecProof(e.target.files?.[0] || null)} className="w-full" />
+              <label htmlFor="finance-receipt-proof" className="block font-bold mb-1">صورة التحويل / الإيصال</label>
+              <input
+                id="finance-receipt-proof"
+                type="file"
+                accept="image/*"
+                onChange={(e) => setRecProof(e.target.files?.[0] || null)}
+                className="sr-only"
+              />
+              <label htmlFor="finance-receipt-proof" className="flex min-h-11 cursor-pointer items-center justify-center gap-2 rounded-lg border border-border bg-white px-3 text-xs font-bold text-foreground hover:bg-gray-50">
+                <Upload className="h-4 w-4" aria-hidden="true" />
+                <span>{recProof ? recProof.name : "اختر صورة الإيصال"}</span>
+              </label>
             </div>
             <div>
               <label className="block font-bold mb-1">بيان</label>
@@ -346,34 +373,60 @@ export default function FinancePage() {
               <Button type="submit" disabled={busy}>حفظ السند</Button>
             </div>
           </form>
-        </div>
+        </PanelDialog>
       )}
 
       {/* Payment to Supplier Modal */}
       {showPayModal && (
-        <div className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4">
+        <PanelDialog ariaLabelledBy="finance-payment-title" onClose={() => setShowPayModal(false)} panelClassName="w-full max-w-md">
           <form
             onSubmit={async (e) => {
               e.preventDefault();
               setBusy(true);
               try {
-                await createPaymentVoucherAction({
-                  organization_id: ORG_ID,
+                const selectedBox = cashboxes.find((b) => b.id === payBoxId);
+                const res = await createPaymentVoucherAction({
+                  organization_id: organizationId,
                   cashbox_id: payBoxId,
-                  supplier_id: paySupId || null,
+                  supplier_id: paySupId,
                   payment_date: new Date().toISOString().slice(0, 10),
                   amount: payAmount,
-                  payment_method: "CASH",
-                  notes: payNotes || "سداد مستحقات مورد",
+                  payment_method: selectedBox?.type === "BANK" ? "BANK_TRANSFER" : "CASH",
+                  direction: payDirection,
+                  notes: payNotes || (payDirection === "REFUND" ? "استرداد مبلغ من المورد" : "سداد مستحقات مورد"),
                 });
+                if (!res.success) throw new Error(res.message);
                 setShowPayModal(false);
+                setPayAmount(0);
+                setPayNotes("");
                 await loadFinance();
-              } catch (err: any) { alert(err.message); }
+                alert(payDirection === "REFUND"
+                  ? `تم تسجيل سند استرداد من المورد (${res.paymentNumber}) بنجاح.`
+                  : `تم تسجيل سند صرف للمورد (${res.paymentNumber}) بنجاح.`);
+              } catch (err: any) { alert(err.message || "تعذر حفظ سند المورد."); }
               finally { setBusy(false); }
             }}
-            className="bg-white rounded-2xl p-6 max-w-md w-full space-y-3 text-xs"
+            className="max-h-[calc(100dvh-2rem)] w-full space-y-3 overflow-y-auto rounded-2xl bg-white p-6 text-xs shadow-2xl"
           >
-            <h3 className="font-extrabold text-base">سند صرف دفعة لمورد</h3>
+            <h3 id="finance-payment-title" className="font-extrabold text-base">
+              {payDirection === "REFUND" ? "سند استرداد مبلغ من مورد (وارد)" : "سند صرف دفعة لمورد (خارج)"}
+            </h3>
+            <div className="grid grid-cols-2 gap-2">
+              <button
+                type="button"
+                onClick={() => setPayDirection("PAYMENT")}
+                className={`h-9 rounded-lg border font-bold ${payDirection === "PAYMENT" ? "border-brand bg-brand text-white" : "border-border bg-gray-50"}`}
+              >
+                دفع لمورد (صرف)
+              </button>
+              <button
+                type="button"
+                onClick={() => setPayDirection("REFUND")}
+                className={`h-9 rounded-lg border font-bold ${payDirection === "REFUND" ? "border-emerald-700 bg-emerald-700 text-white" : "border-border bg-gray-50"}`}
+              >
+                استرداد من مورد (قبض)
+              </button>
+            </div>
             <div>
               <label className="block font-bold mb-1">المورد</label>
               <select value={paySupId} onChange={(e) => setPaySupId(e.target.value)} className="w-full h-9 px-2 border rounded-lg font-bold">
@@ -381,25 +434,56 @@ export default function FinancePage() {
               </select>
             </div>
             <div>
-              <label className="block font-bold mb-1">من خزينة / بنك</label>
+              <label className="block font-bold mb-1">{payDirection === "REFUND" ? "إلى خزينة / بنك" : "من خزينة / بنك"}</label>
               <select value={payBoxId} onChange={(e) => setPayBoxId(e.target.value)} className="w-full h-9 px-2 border rounded-lg font-bold">
-                {cashboxes.map((b) => <option key={b.id} value={b.id}>{b.name_ar} ({formatCurrency(Number(b.current_balance))})</option>)}
+                {cashboxes.map((b) => {
+                  const bal = Number(b.current_balance || 0);
+                  const disabled = payDirection === "PAYMENT" && bal <= 0;
+                  return (
+                    <option key={b.id} value={b.id} disabled={disabled}>
+                      {b.name_ar} ({formatCurrency(bal)}){disabled ? " — غير متاح للصرف" : ""}
+                    </option>
+                  );
+                })}
               </select>
+              {payDirection === "PAYMENT" && (() => {
+                const box = cashboxes.find((b) => b.id === payBoxId);
+                const avail = Number(box?.current_balance || 0);
+                if (!box || (avail > 0 && payAmount <= avail)) return null;
+                return (
+                  <p role="alert" className="mt-1.5 rounded-lg border border-rose-300 bg-rose-50 px-2.5 py-1.5 text-[11px] font-bold text-rose-800">
+                    رصيد «{box.name_ar}» المتاح ({formatCurrency(avail)}) لا يكفي لصرف مبلغ {formatCurrency(payAmount)}.
+                  </p>
+                );
+              })()}
             </div>
             <div>
-              <label className="block font-bold mb-1">المبلغ</label>
-              <input type="number" step="0.01" required value={payAmount} onChange={(e) => setPayAmount(Number(e.target.value))} className="w-full h-9 px-2 border rounded-lg font-black" />
+              <label htmlFor="finance-payment-amount" className="block font-bold mb-1">المبلغ *</label>
+              <NumericInput id="finance-payment-amount" min="0.01" step="0.01" required value={payAmount} onChange={(e) => setPayAmount(Number(e.target.value))} className="w-full h-9 px-2 border rounded-lg font-black" />
             </div>
             <div>
               <label className="block font-bold mb-1">البيان</label>
-              <input required value={payNotes} onChange={(e) => setPayNotes(e.target.value)} placeholder="سداد دفعة فاتورة..." className="w-full h-9 px-2 border rounded-lg" />
+              <input required value={payNotes} onChange={(e) => setPayNotes(e.target.value)} placeholder={payDirection === "REFUND" ? "استرداد فائض رصيد أو مرتجع..." : "سداد دفعة فاتورة..."} className="w-full h-9 px-2 border rounded-lg" />
             </div>
             <div className="flex justify-end gap-2">
               <Button type="button" variant="outline" onClick={() => setShowPayModal(false)}>إلغاء</Button>
-              <Button type="submit" disabled={busy}>اعتماد الصرف</Button>
+              <Button
+                type="submit"
+                disabled={
+                  busy ||
+                  (payDirection === "PAYMENT" &&
+                    (() => {
+                      const box = cashboxes.find((b) => b.id === payBoxId);
+                      const avail = Number(box?.current_balance || 0);
+                      return !box || avail <= 0 || payAmount > avail;
+                    })())
+                }
+              >
+                {payDirection === "REFUND" ? "اعتماد الاسترداد" : "اعتماد الصرف"}
+              </Button>
             </div>
           </form>
-        </div>
+        </PanelDialog>
       )}
     </AppShell>
   );

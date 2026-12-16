@@ -1,0 +1,1 @@
+-- Read-only preview migration used during tenant catalog verification.

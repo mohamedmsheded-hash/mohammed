@@ -11,29 +11,45 @@ export function cn(...inputs: ClassValue[]) {
 /**
  * Formats a raw number with decimal places
  */
-export function formatNumber(val: number, decimals = 2, locale = "ar-EG"): string {
+export function formatNumber(val: number, decimals = 2, locale = "ar-EG-u-nu-latn"): string {
+  const numeric = Number(val);
+  const safeVal = Number.isFinite(numeric) ? numeric : 0;
   return new Intl.NumberFormat(locale, {
     minimumFractionDigits: decimals,
     maximumFractionDigits: decimals,
-  }).format(val);
+  }).format(safeVal);
 }
 
 /**
  * Formats a currency amount in EGP with proper Arabic numerals or English numbers
  */
-export function formatCurrency(amount: number, locale = "ar-EG"): string {
-  return new Intl.NumberFormat(locale, {
-    style: "currency",
-    currency: "EGP",
+export function formatCurrency(amount: number, locale = "ar-EG-u-nu-latn"): string {
+  const numeric = Number(amount);
+  const safeAmount = Number.isFinite(numeric) ? numeric : 0;
+  const formattedAmount = new Intl.NumberFormat(locale, {
     minimumFractionDigits: 2,
     maximumFractionDigits: 2,
-  }).format(amount);
+  }).format(safeAmount).replace(/[\u200e\u200f\u061c]/g, "");
+  return `${formattedAmount} ج.م.`;
 }
 
 /**
  * Formats a quantity with specific unit precision
  */
-export function formatQuantity(qty: number, unitCode: string, locale = "ar-EG"): string {
+export function formatUnitLabel(unitCode: string, fallback = "وحدة"): string {
+  const normalized = unitCode.trim().toUpperCase();
+  const labels: Record<string, string> = {
+    BAG: "شيكارة",
+    TON: "طن",
+    KG: "كيلو",
+    M3: "متر مكعب",
+    PIECE: "قطعة",
+    UNIT: "وحدة",
+  };
+  return labels[normalized] || fallback;
+}
+
+export function formatQuantity(qty: number, unitCode: string, locale = "ar-EG-u-nu-latn"): string {
   const decimals = ["TON", "M3", "KG"].includes(unitCode) ? 3 : 0;
   return new Intl.NumberFormat(locale, {
     minimumFractionDigits: decimals,
@@ -44,7 +60,7 @@ export function formatQuantity(qty: number, unitCode: string, locale = "ar-EG"):
 /**
  * Formats an ISO date string into readable Arabic date
  */
-export function formatDate(dateString: string, locale = "ar-EG"): string {
+export function formatDate(dateString: string, locale = "ar-EG-u-nu-latn"): string {
   if (!dateString) return "-";
   return new Intl.DateTimeFormat(locale, {
     year: "numeric",

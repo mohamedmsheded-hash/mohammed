@@ -1,11 +1,14 @@
 import { createClient } from "@/lib/supabase/server";
 
 export type PermissionKey =
+  | "page_returns_view"
+  | "page_delivery_view"
   | "sales_create"
   | "sales_approve"
   | "sales_edit"
   | "sales_discount"
   | "sales_cancel"
+  | "sales_return_approve"
   | "qr_scan_reservation"
   | "scrap_custom_price"
   | "purchases_create"
@@ -17,7 +20,6 @@ export type PermissionKey =
   | "inventory_scrap_access"
   | "finance_receipt"
   | "finance_payment"
-  | "finance_close_shift"
   | "finance_view_ledger"
   | "finance_verify_transfers"
   | "pricing_edit"
@@ -26,6 +28,8 @@ export type PermissionKey =
   | "reports_view_debts"
   | "reports_export_excel"
   | "admin_manage_users"
+  | "attendance_manage"
+  | "attendance_register"
   | "admin_system_settings";
 
 export interface AuthenticatedProfile {

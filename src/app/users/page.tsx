@@ -30,6 +30,8 @@ import {
 import { AppShell } from "@/components/layout/app-shell";
 import { StatCard } from "@/components/ui/stat-card";
 import { Button } from "@/components/ui/button";
+import { NumericInput } from "@/components/ui/numeric-input";
+import EmployeeAccessManager from "./employee-access-manager";
 
 interface GranularPermissions {
   // المبيعات
@@ -52,7 +54,6 @@ interface GranularPermissions {
   // الخزينة والمالية
   finance_receipt: boolean;
   finance_payment: boolean;
-  finance_close_shift: boolean;
   finance_view_ledger: boolean;
 
   // الأسعار والمنتجات
@@ -100,7 +101,6 @@ const defaultRolePermissions: Record<UserProfileRow["role_code"], GranularPermis
     inventory_scrap_access: true,
     finance_receipt: true,
     finance_payment: true,
-    finance_close_shift: true,
     finance_view_ledger: true,
     pricing_edit: true,
     pricing_add_product: true,
@@ -124,7 +124,6 @@ const defaultRolePermissions: Record<UserProfileRow["role_code"], GranularPermis
     inventory_scrap_access: false,
     finance_receipt: true,
     finance_payment: true,
-    finance_close_shift: true,
     finance_view_ledger: true,
     pricing_edit: true,
     pricing_add_product: true,
@@ -148,7 +147,6 @@ const defaultRolePermissions: Record<UserProfileRow["role_code"], GranularPermis
     inventory_scrap_access: true,
     finance_receipt: false,
     finance_payment: false,
-    finance_close_shift: false,
     finance_view_ledger: false,
     pricing_edit: false,
     pricing_add_product: false,
@@ -172,7 +170,6 @@ const defaultRolePermissions: Record<UserProfileRow["role_code"], GranularPermis
     inventory_scrap_access: false,
     finance_receipt: true,
     finance_payment: false,
-    finance_close_shift: true,
     finance_view_ledger: false,
     pricing_edit: false,
     pricing_add_product: false,
@@ -196,7 +193,6 @@ const defaultRolePermissions: Record<UserProfileRow["role_code"], GranularPermis
     inventory_scrap_access: false,
     finance_receipt: false,
     finance_payment: false,
-    finance_close_shift: false,
     finance_view_ledger: false,
     pricing_edit: false,
     pricing_add_product: false,
@@ -243,7 +239,6 @@ const permissionCategories: {
     items: [
       { key: "finance_receipt", label: "إصدار سند قبض نقدية", desc: "استلام دفعات ومقبوضات من العملاء" },
       { key: "finance_payment", label: "إصدار سند صرف نقدية", desc: "صرف مستحقات الموردين أو النولون" },
-      { key: "finance_close_shift", label: "إغلاق وردية الخزينة", desc: "جرد الدرج اليومي وتوريد النقدية" },
       { key: "finance_view_ledger", label: "الاطلاع على دفتر حركة النقدية", desc: "متابعة كشف حساب الخزائن والبنوك" },
     ],
   },
@@ -345,6 +340,10 @@ const initialUsers: UserProfileRow[] = [
 ];
 
 export default function UsersPage() {
+  return <EmployeeAccessManager />;
+}
+
+function LegacyUsersPage() {
   const [users, setUsers] = useState<UserProfileRow[]>(initialUsers);
   const [searchTerm, setSearchTerm] = useState("");
   const [roleFilter, setRoleFilter] = useState("ALL");
@@ -999,8 +998,7 @@ export default function UsersPage() {
                 <label className="block text-xs font-semibold text-gray-700 mb-1">
                   أقصى سقف خصم مسموح به في الفواتير (%)
                 </label>
-                <input
-                  type="number"
+                  <NumericInput
                   step="0.5"
                   min="0"
                   max="100"

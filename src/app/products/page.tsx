@@ -1,22 +1,81 @@
 "use client";
 
 import React, { useEffect, useState } from "react";
-import { Package, PlusCircle, Search, Edit3, History, X } from "lucide-react";
+import { Package, PlusCircle, Search, Edit3, History, X, PowerOff, Percent, Trash2, RotateCcw, Sliders } from "lucide-react";
 import { AppShell } from "@/components/layout/app-shell";
 import { Button } from "@/components/ui/button";
+import { NumericInput } from "@/components/ui/numeric-input";
 import { formatCurrency, formatDate } from "@/lib/utils";
 import { createClient } from "@/lib/supabase/client";
-import { updateProductPriceAction, createProductAction } from "@/server/actions/products";
+import { useInstantQuery } from "@/lib/cache/use-instant-query";
+import { deactivateProductAction, reactivateProductAction, deleteProductAction, updateProductPriceAction, createProductAction, updateProductTaxAction, saveProductSizeAction, deleteProductSizeAction, updateBrandBagWeightAction, updateProductSettingsAction } from "@/server/actions/products";
+import { resolveEffectiveBagWeightKg } from "@/lib/weight-conversion";
+import { useShell } from "@/components/layout/shell-context";
+import { hasPermission } from "@/lib/auth/permissions";
 
-const ORG_ID = "a0000000-0000-0000-0000-000000000001";
+interface ProductsPageData {
+  products: any[];
+  categories: any[];
+  units: any[];
+  brands: any[];
+  sizes: any[];
+  warehouses: any[];
+  priceHistory: any[];
+}
+
+const createInitialNewProduct = (defaultCategoryId = "", defaultUnitId = "") => ({
+  code: "",
+  barcode: "",
+  name_ar: "",
+  category_id: defaultCategoryId,
+  base_unit_id: defaultUnitId,
+  steel_diameter_mm: "",
+  bag_weight_kg: "",
+  current_sale_price: 0,
+  wholesale_price: 0,
+  vip_price: 0,
+  replacement_cost: 0,
+  vat_exempt: false,
+  vat_rate_override: "",
+  min_reorder_qty: 0,
+});
 
 export default function ProductsPage() {
-  const [products, setProducts] = useState<any[]>([]);
-  const [categories, setCategories] = useState<any[]>([]);
-  const [units, setUnits] = useState<any[]>([]);
-  const [priceHistory, setPriceHistory] = useState<any[]>([]);
+  const { organizationId, userAccess } = useShell();
+  const canEditPrices = hasPermission(userAccess?.roleCode || "", userAccess?.permissions, "pricing_edit");
+  const canAddProducts = hasPermission(userAccess?.roleCode || "", userAccess?.permissions, "pricing_add_product");
+  const canDeactivateProducts = hasPermission(userAccess?.roleCode || "", userAccess?.permissions, "admin_system_settings");
   const [searchTerm, setSearchTerm] = useState("");
-  const [loading, setLoading] = useState(true);
+  const [statusFilter, setStatusFilter] = useState<"ACTIVE" | "INACTIVE" | "ALL">("ACTIVE");
+
+  const { data, loading, refresh, mutate } = useInstantQuery<ProductsPageData>({
+    key: `page:products:${organizationId}`,
+    tables: ["products", "product_categories", "units", "brands", "product_sizes", "warehouses", "product_price_history", "product_unit_conversions"],
+    initialData: { products: [], categories: [], units: [], brands: [], sizes: [], warehouses: [], priceHistory: [] },
+    fetcher: async () => {
+      const supabase = createClient();
+      const [{ data: prods }, { data: cats }, { data: u }, { data: brs }, { data: szs }, { data: whs }, { data: hist }] = await Promise.all([
+        supabase.from("products").select("*, category:product_categories(name_ar), unit:units(code,name_ar), brand:brands(id,name_ar,default_bag_weight_kg)").order("name_ar").limit(500),
+        supabase.from("product_categories").select("*").order("name_ar"),
+        supabase.from("units").select("*").order("name_ar"),
+        supabase.from("brands").select("*").order("name_ar"),
+        supabase.from("product_sizes").select("*").order("sort_order").order("size_label"),
+        supabase.from("warehouses").select("id,name_ar,is_scrap_yard").eq("is_active", true).order("name_ar"),
+        supabase.from("product_price_history").select("*, product:products(name_ar)").order("effective_at", { ascending: false }).limit(20),
+      ]);
+      return {
+        products: prods || [],
+        categories: cats || [],
+        units: u || [],
+        brands: brs || [],
+        sizes: szs || [],
+        warehouses: whs || [],
+        priceHistory: hist || [],
+      };
+    },
+  });
+
+  const { products, categories, units, brands, sizes, warehouses, priceHistory } = data;
 
   const [priceModalProduct, setPriceModalProduct] = useState<any>(null);
   const [priceType, setPriceType] = useState<"SALE_PRICE" | "WHOLESALE_PRICE" | "VIP_PRICE" | "REPLACEMENT_COST">("SALE_PRICE");
@@ -24,46 +83,68 @@ export default function ProductsPage() {
   const [priceReason, setPriceReason] = useState("تحديث أسعار السوق اليومي");
 
   const [showAddProduct, setShowAddProduct] = useState(false);
-  const [newProd, setNewProd] = useState({
-    code: "",
-    name_ar: "",
-    category_id: "",
-    base_unit_id: "",
-    steel_diameter_mm: "",
-    bag_weight_kg: "",
-    current_sale_price: 0,
-    wholesale_price: 0,
-    vip_price: 0,
-    replacement_cost: 0,
-    min_reorder_qty: 10,
-  });
+  const [taxModalProduct, setTaxModalProduct] = useState<any>(null);
+  const [taxForm, setTaxForm] = useState({ vat_exempt: false, vat_rate_override: "" });
+  const [settingsModalProduct, setSettingsModalProduct] = useState<any>(null);
+  const [settingsBrandId, setSettingsBrandId] = useState("");
+  const [settingsBagWeight, setSettingsBagWeight] = useState("");
+  const [settingsMinReorder, setSettingsMinReorder] = useState(0);
+  const [settingsBarcode, setSettingsBarcode] = useState("");
+  const [brandDefaultWeight, setBrandDefaultWeight] = useState("");
+  const [newSizeLabel, setNewSizeLabel] = useState("");
+  const [newSizeDiameter, setNewSizeDiameter] = useState("");
+  const [newSizeBagWeight, setNewSizeBagWeight] = useState("");
+  const [newSizeStock, setNewSizeStock] = useState(0);
+  const [newSizeWarehouseId, setNewSizeWarehouseId] = useState("");
+  const [editingSizeId, setEditingSizeId] = useState<string | null>(null);
+  const [settingsBusy, setSettingsBusy] = useState(false);
+  const [settingsError, setSettingsError] = useState("");
+  const [settingsSuccess, setSettingsSuccess] = useState("");
+  const [addProductError, setAddProductError] = useState("");
+  const [newProd, setNewProd] = useState(() => createInitialNewProduct());
 
-  const loadData = async () => {
-    setLoading(true);
-    const supabase = createClient();
-    const [{ data: prods }, { data: cats }, { data: u }, { data: hist }] = await Promise.all([
-      supabase.from("products").select("*, category:product_categories(name_ar), unit:units(name_ar)").order("name_ar"),
-      supabase.from("product_categories").select("*").order("name_ar"),
-      supabase.from("units").select("*").order("name_ar"),
-      supabase.from("product_price_history").select("*, product:products(name_ar)").order("effective_at", { ascending: false }).limit(20),
-    ]);
-
-    setProducts(prods || []);
-    setCategories(cats || []);
-    setUnits(u || []);
-    setPriceHistory(hist || []);
-    if (cats?.[0]) setNewProd((prev) => ({ ...prev, category_id: prev.category_id || cats[0].id }));
-    if (u?.[0]) setNewProd((prev) => ({ ...prev, base_unit_id: prev.base_unit_id || u[0].id }));
-    setLoading(false);
+  const defaultUnitForCategory = (categoryId: string) => {
+    const catName = String(categories.find((c) => c.id === categoryId)?.name_ar || "");
+    if (catName.includes("حديد")) return units.find((u) => u.code === "TON")?.id || units[0]?.id || "";
+    if (catName.includes("أسمنت") || catName.includes("جبس")) return units.find((u) => u.code === "BAG")?.id || units[0]?.id || "";
+    if (catName.includes("رمل") || catName.includes("زلط") || catName.includes("سن")) return units.find((u) => u.code === "M3")?.id || units[0]?.id || "";
+    if (catName.includes("طوب")) return units.find((u) => u.code === "THOUSAND_BRICKS" || String(u.name_ar).includes("طوب"))?.id || units[0]?.id || "";
+    return units.find((u) => u.code === "BAG")?.id || units[0]?.id || "";
   };
 
   useEffect(() => {
-    void loadData();
-  }, []);
+    if (categories?.[0] || units?.[0]) {
+      setNewProd((prev) => {
+        const nextCatId = prev.category_id || categories?.[0]?.id || "";
+        const nextUnitId = prev.base_unit_id || defaultUnitForCategory(nextCatId);
+        return {
+          ...prev,
+          category_id: nextCatId,
+          base_unit_id: nextUnitId,
+        };
+      });
+    }
+  }, [categories, units]);
 
-  const filtered = products.filter(
-    (p) => !searchTerm.trim() || p.name_ar.toLowerCase().includes(searchTerm.toLowerCase()) || p.code.toLowerCase().includes(searchTerm.toLowerCase())
-  );
+  const normalizeArabicSearch = (value: string) => value
+    .toLowerCase()
+    .replace(/[أإآ]/g, "ا")
+    .replace(/ى/g, "ي")
+    .replace(/ة/g, "ه")
+    .replace(/\s+/g, " ")
+    .trim();
+
+  const inactiveCount = products.filter((p) => p.is_active === false).length;
+  const filtered = products.filter((p) => {
+    const matchesStatus = statusFilter === "ALL"
+      || (statusFilter === "ACTIVE" && p.is_active !== false)
+      || (statusFilter === "INACTIVE" && p.is_active === false);
+    const normalizedSearch = normalizeArabicSearch(searchTerm);
+    const matchesSearch = !normalizedSearch
+      || normalizeArabicSearch(p.name_ar || "").includes(normalizedSearch)
+      || normalizeArabicSearch(p.code || "").includes(normalizedSearch);
+    return matchesStatus && matchesSearch;
+  });
 
   return (
     <AppShell title="دليل الأصناف وشرائح الأسعار" breadcrumb="المنتجات والتسعير">
@@ -76,25 +157,76 @@ export default function ProductsPage() {
             </h1>
             <p className="text-xs text-muted mt-1">تحديث الأسعار اليومية وسجل تغييرات الأسعار مع مواصفات الحديد والأسمنت</p>
           </div>
-          <Button onClick={() => setShowAddProduct(true)}>
+          {canAddProducts && <Button disabled={!organizationId} onClick={() => {
+            const defaultCat = categories?.[0]?.id || "";
+            setAddProductError("");
+            setNewProd(createInitialNewProduct(defaultCat, defaultUnitForCategory(defaultCat)));
+            setShowAddProduct(true);
+          }}>
             <PlusCircle className="w-4 h-4" />
             <span>إضافة صنف جديد</span>
-          </Button>
+          </Button>}
         </div>
 
-        <div className="relative max-w-md">
-          <Search className="w-4 h-4 text-muted absolute right-3 top-2.5" />
-          <input
-            type="text"
-            placeholder="بحث باسم الصنف أو الكود..."
-            value={searchTerm}
-            onChange={(e) => setSearchTerm(e.target.value)}
-            className="w-full h-9 pr-9 pl-3 bg-surface border border-border rounded-element text-xs"
-          />
+        <div className="flex flex-col gap-3 sm:flex-row sm:items-center">
+          <div className="relative max-w-md flex-1">
+            <Search className="w-4 h-4 text-muted absolute right-3 top-2.5" />
+            <input
+              type="text"
+              placeholder="بحث باسم الصنف أو الكود..."
+              value={searchTerm}
+              onChange={(e) => setSearchTerm(e.target.value)}
+              className="w-full h-9 pr-9 pl-3 bg-surface border border-border rounded-element text-xs"
+            />
+          </div>
+          <div className="flex min-h-8 flex-wrap items-center gap-1.5" aria-label="حالة الصنف">
+            {([["ACTIVE", "نشط"], ["INACTIVE", "موقوف"], ["ALL", "الكل"]] as const).map(([value, label]) => (
+              <button
+                key={value}
+                type="button"
+                onClick={() => setStatusFilter(value)}
+                className={`h-8 rounded-lg border px-3 text-xs font-bold ${statusFilter === value ? "border-brand bg-brand text-white" : "border-border bg-surface text-muted"}`}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
         </div>
+        {inactiveCount > 0 && statusFilter === "ACTIVE" && (
+          <p className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs font-bold text-amber-800">
+            توجد {inactiveCount} أصناف موقوفة مخفية. اختر «موقوف» أو «الكل» لإظهارها وإعادة تفعيلها.
+          </p>
+        )}
 
-        <div className="bg-surface border border-border rounded-card overflow-x-auto shadow-card">
-          <table className="w-full text-right text-xs">
+        <div className="space-y-3 md:hidden" aria-label="قائمة الأصناف على الهاتف">
+          {loading ? (
+            <div className="rounded-card border border-border bg-surface p-6 text-center text-xs text-muted">جاري التحميل...</div>
+          ) : filtered.map((p) => (
+            <article key={p.id} className="rounded-card border border-border bg-surface p-4 shadow-card">
+              <div className="flex items-start justify-between gap-3">
+                <div className="min-w-0">
+                  <h2 className="font-bold text-foreground">{p.name_ar}</h2>
+                  <p className="mt-1 text-[11px] text-muted">{p.code} · {p.category?.name_ar || "-"}</p>
+                </div>
+                <div className="flex shrink-0 items-center gap-1">
+                  {canEditPrices && <Button size="sm" variant="soft" className="h-8 w-8 px-0" title={`تحديث سعر ${p.name_ar}`} aria-label={`تحديث سعر ${p.name_ar}`} onClick={() => { setPriceModalProduct(p); setPriceType("SALE_PRICE"); setNewPriceVal(Number(p.current_sale_price)); }}><Edit3 className="h-4 w-4" /></Button>}
+                  {canEditPrices && <Button size="sm" variant="outline" className="h-8 w-8 px-0" title={`ضريبة ${p.name_ar}`} aria-label={`ضريبة ${p.name_ar}`} onClick={() => { setTaxModalProduct(p); setTaxForm({ vat_exempt: Boolean(p.vat_exempt), vat_rate_override: p.vat_rate_override == null ? "" : String(p.vat_rate_override) }); }}><Percent className="h-4 w-4" /></Button>}
+                  {canDeactivateProducts && p.is_active !== false && <Button size="sm" variant="destructive" className="h-8 w-8 px-0" title={`إيقاف ${p.name_ar}`} aria-label={`إيقاف ${p.name_ar}`} onClick={async () => { if (!confirm(`إيقاف الصنف ${p.name_ar}؟ ستبقى الفواتير والحركات السابقة محفوظة.`)) return; try { const result = await deactivateProductAction(p.id); await refresh(true); alert(result.message || "تم إيقاف الصنف بنجاح مع الاحتفاظ بسجله التاريخي."); } catch (error) { alert(error instanceof Error ? error.message : "تعذر إيقاف الصنف."); } }}><PowerOff className="h-4 w-4" /></Button>}
+                  {canDeactivateProducts && p.is_active === false && <Button size="sm" variant="soft" className="h-8 w-8 px-0 text-emerald-700" title={`تفعيل ${p.name_ar}`} aria-label={`تفعيل ${p.name_ar}`} onClick={async () => { if (!confirm(`تفعيل الصنف ${p.name_ar}؟`)) return; try { const result = await reactivateProductAction(p.id); await refresh(true); alert(result.message || "تم تفعيل الصنف بنجاح."); } catch (error) { alert(error instanceof Error ? error.message : "تعذر تفعيل الصنف."); } }}><RotateCcw className="h-4 w-4" /></Button>}
+                  {canDeactivateProducts && <Button size="sm" variant="destructive" className="h-8 w-8 px-0" title={`حذف ${p.name_ar}`} aria-label={`حذف ${p.name_ar}`} onClick={async () => { if (!confirm(`حذف الصنف ${p.name_ar}؟ إذا ارتبط بفواتير أو مشتريات سيرفض النظام الحذف.`)) return; const res = await deleteProductAction(p.id); await refresh(true); alert(res.success ? (res.message || "تم حذف الصنف بنجاح.") : res.message); }}><Trash2 className="h-4 w-4" /></Button>}
+                </div>
+              </div>
+              <dl className="mt-3 grid grid-cols-2 gap-2 text-xs">
+                <div><dt className="text-[10px] text-muted">الوحدة</dt><dd className="font-bold">{p.unit?.name_ar || "-"}</dd></div>
+                <div><dt className="text-[10px] text-muted">القطاعي</dt><dd className="font-black text-brand">{formatCurrency(Number(p.current_sale_price))}</dd></div>
+                <div><dt className="text-[10px] text-muted">المقاول</dt><dd className="font-bold">{formatCurrency(Number(p.wholesale_price || p.current_sale_price))}</dd></div>
+                <div><dt className="text-[10px] text-muted">VIP</dt><dd className="font-bold text-blue-700">{formatCurrency(Number(p.vip_price || p.current_sale_price))}</dd></div>
+              </dl>
+            </article>
+          ))}
+        </div>
+        <div role="region" aria-label="قائمة الأصناف" tabIndex={0} className="hidden bg-surface border border-border rounded-card overflow-x-auto shadow-card focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand md:block">
+          <table className="w-full min-w-[820px] text-right text-xs">
             <thead className="bg-[#f8fafc] border-b text-muted">
               <tr>
                 <th className="p-3.5 font-extrabold">الصنف والكود</th>
@@ -103,41 +235,163 @@ export default function ProductsPage() {
                 <th className="p-3.5 font-extrabold text-center">سعر المقاول (جملة)</th>
                 <th className="p-3.5 font-extrabold text-center">سعر VIP</th>
                 <th className="p-3.5 font-extrabold text-center">سعر التوريد الحالي</th>
-                <th className="p-3.5 font-extrabold text-center">تعديل سريع</th>
+                <th className="w-36 min-w-36 p-2 text-center font-extrabold">إجراءات</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-border/70">
               {loading ? (
                 <tr><td colSpan={7} className="p-8 text-center text-muted">جاري التحميل...</td></tr>
-              ) : filtered.map((p) => (
+              ) : filtered.map((p) => {
+                const pSizes = sizes.filter((s) => s.product_id === p.id && s.is_active !== false);
+                return (
                 <tr key={p.id} className="hover:bg-[#fafbfd]">
                   <td className="p-3.5 font-bold">
                     {p.name_ar}
-                    <span className="block text-[10px] text-muted">{p.code} {p.steel_diameter_mm ? `| قطر ${p.steel_diameter_mm} مم` : ""}</span>
+                    <span className="block text-[10px] text-muted">
+                      {p.code}
+                      {p.barcode ? ` | باركود: ${p.barcode}` : ""}
+                      {p.steel_diameter_mm ? ` | قطر ${p.steel_diameter_mm} مم` : ""}
+                      {Number(p.min_reorder_qty || 0) > 0 ? ` | حد الطلب: ${p.min_reorder_qty}` : ""}
+                    </span>
+                    {pSizes.length > 0 && (
+                      <div className="mt-1 flex flex-wrap gap-1">
+                        {pSizes.map((sz) => (
+                          <span key={sz.id} className="rounded bg-blue-50 px-1.5 py-0.5 text-[10px] font-bold text-blue-800 border border-blue-200">
+                            {sz.size_label}: {Number(sz.stock_qty || 0)}
+                          </span>
+                        ))}
+                      </div>
+                    )}
                   </td>
                   <td className="p-3.5 text-muted">
-                    {p.category?.name_ar} ({p.unit?.name_ar})
+                    {p.category?.name_ar || "-"}{p.unit?.name_ar ? ` (${p.unit.name_ar})` : ""}
+                    <span className="block text-[10px]">{p.vat_exempt ? "معفى من الضريبة" : p.vat_rate_override != null ? `ضريبة الصنف ${p.vat_rate_override}%` : "معدل ضريبة الشركة"}</span>
                   </td>
                   <td className="p-3.5 text-center font-black text-brand">{formatCurrency(Number(p.current_sale_price))}</td>
                   <td className="p-3.5 text-center font-bold">{formatCurrency(Number(p.wholesale_price || p.current_sale_price))}</td>
                   <td className="p-3.5 text-center font-bold text-blue-700">{formatCurrency(Number(p.vip_price || p.current_sale_price))}</td>
                   <td className="p-3.5 text-center text-muted">{formatCurrency(Number(p.replacement_cost))}</td>
-                  <td className="p-3.5 text-center">
-                    <Button
+                  <td className="w-36 min-w-36 p-2 text-center">
+                    <div className="flex flex-wrap items-center justify-center gap-1">
+                    {canEditPrices && <Button
                       size="sm"
                       variant="soft"
+                      className="h-6 w-6 min-w-6 shrink-0 rounded-none px-0 py-0"
+                      title={`تحديث سعر ${p.name_ar}`}
+                      aria-label={`تحديث سعر ${p.name_ar}`}
                       onClick={() => {
                         setPriceModalProduct(p);
                         setPriceType("SALE_PRICE");
                         setNewPriceVal(Number(p.current_sale_price));
                       }}
                     >
-                      <Edit3 className="w-3.5 h-3.5" />
-                      <span>تحديث السعر</span>
-                    </Button>
+                      <Edit3 className="w-3.5 h-3.5" aria-hidden="true" />
+                    </Button>}
+                    {canEditPrices && <Button
+                      size="sm"
+                      variant="outline"
+                      className="h-6 w-6 min-w-6 shrink-0 rounded-none px-0 py-0"
+                      title={`إعدادات ومقاسات ${p.name_ar}`}
+                      aria-label={`إعدادات ومقاسات ${p.name_ar}`}
+                      onClick={() => {
+                        setSettingsModalProduct(p);
+                        setSettingsBrandId(p.brand_id || "");
+                        setSettingsBagWeight(p.bag_weight_kg != null ? String(p.bag_weight_kg) : "");
+                        setSettingsMinReorder(Number(p.min_reorder_qty || 0));
+                        setSettingsBarcode(p.barcode || "");
+                        setBrandDefaultWeight(p.brand?.default_bag_weight_kg != null ? String(p.brand.default_bag_weight_kg) : "");
+                        setEditingSizeId(null);
+                        setNewSizeLabel("");
+                        setNewSizeDiameter("");
+                        setNewSizeBagWeight("");
+                        setNewSizeStock(0);
+                        setNewSizeWarehouseId(warehouses.find((w) => !w.is_scrap_yard)?.id || warehouses[0]?.id || "");
+                        setSettingsError("");
+                        setSettingsSuccess("");
+                      }}
+                    >
+                      <Sliders className="w-3.5 h-3.5" aria-hidden="true" />
+                    </Button>}
+                    {canEditPrices && <Button
+                      size="sm"
+                      variant="outline"
+                      className="h-6 w-6 min-w-6 shrink-0 rounded-none px-0 py-0"
+                      title={`إعدادات ضريبة ${p.name_ar}`}
+                      aria-label={`إعدادات ضريبة ${p.name_ar}`}
+                      onClick={() => {
+                        setTaxModalProduct(p);
+                        setTaxForm({
+                          vat_exempt: Boolean(p.vat_exempt),
+                          vat_rate_override: p.vat_rate_override == null ? "" : String(p.vat_rate_override),
+                        });
+                      }}
+                    >
+                      <Percent className="w-3.5 h-3.5" aria-hidden="true" />
+                    </Button>}
+                    {canDeactivateProducts && p.is_active !== false && (
+                      <Button
+                        size="sm"
+                        variant="destructive"
+                        className="h-6 w-6 min-w-6 shrink-0 rounded-none px-0 py-0"
+                        title={`إيقاف ${p.name_ar}`}
+                        aria-label={`إيقاف ${p.name_ar}`}
+                        onClick={async () => {
+                          if (!confirm(`إيقاف الصنف ${p.name_ar}؟ ستبقى الفواتير والحركات السابقة محفوظة.`)) return;
+                          try {
+                            await deactivateProductAction(p.id);
+                            await refresh(true);
+                            alert("تم إيقاف الصنف بنجاح مع الاحتفاظ بسجله التاريخي.");
+                          } catch (error) {
+                            alert(error instanceof Error ? error.message : "تعذر إيقاف الصنف.");
+                          }
+                        }}
+                      >
+                        <PowerOff className="w-3.5 h-3.5" aria-hidden="true" />
+                      </Button>
+                    )}
+                    {canDeactivateProducts && p.is_active === false && (
+                      <Button
+                        size="sm"
+                        variant="soft"
+                        className="h-6 w-6 min-w-6 shrink-0 rounded-none px-0 py-0 text-emerald-700"
+                        title={`تفعيل ${p.name_ar}`}
+                        aria-label={`تفعيل ${p.name_ar}`}
+                        onClick={async () => {
+                          if (!confirm(`تفعيل الصنف ${p.name_ar}؟`)) return;
+                          try {
+                            await reactivateProductAction(p.id);
+                            await refresh(true);
+                            alert("تم تفعيل الصنف بنجاح.");
+                          } catch (error) {
+                            alert(error instanceof Error ? error.message : "تعذر تفعيل الصنف.");
+                          }
+                        }}
+                      >
+                        <RotateCcw className="w-3.5 h-3.5" aria-hidden="true" />
+                      </Button>
+                    )}
+                    {canDeactivateProducts && (
+                      <Button
+                        size="sm"
+                        variant="destructive"
+                        className="h-6 w-6 min-w-6 shrink-0 rounded-none px-0 py-0"
+                        title={`حذف ${p.name_ar}`}
+                        aria-label={`حذف ${p.name_ar}`}
+                        onClick={async () => {
+                          if (!confirm(`حذف الصنف ${p.name_ar}؟ إذا ارتبط بفواتير أو مشتريات سيرفض النظام الحذف.`)) return;
+                          const res = await deleteProductAction(p.id);
+                          await refresh(true);
+                          alert(res.success ? (res.message || "تم حذف الصنف بنجاح.") : res.message);
+                        }}
+                      >
+                        <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
+                      </Button>
+                    )}
+                    </div>
                   </td>
                 </tr>
-              ))}
+                );
+              })}
             </tbody>
           </table>
         </div>
@@ -168,14 +422,59 @@ export default function ProductsPage() {
           <form
             onSubmit={async (e) => {
               e.preventDefault();
-              await updateProductPriceAction({
-                productId: priceModalProduct.id,
-                priceType,
-                newPrice: newPriceVal,
-                reason: priceReason,
-              });
+              const targetProduct = priceModalProduct;
+              const submittedType = priceType;
+              const submittedPrice = newPriceVal;
+              const submittedReason = priceReason;
+
+              const fieldMap: Record<typeof submittedType, string> = {
+                SALE_PRICE: "current_sale_price",
+                WHOLESALE_PRICE: "wholesale_price",
+                VIP_PRICE: "vip_price",
+                REPLACEMENT_COST: "replacement_cost",
+              };
+              const fieldKey = fieldMap[submittedType];
+              const oldPrice = Number(targetProduct[fieldKey] || 0);
+
+              // Optimistic update: close modal and reflect price + history immediately
               setPriceModalProduct(null);
-              await loadData();
+              mutate((prev) => ({
+                ...prev,
+                products: prev.products.map((p) =>
+                  p.id === targetProduct.id ? { ...p, [fieldKey]: submittedPrice } : p
+                ),
+                priceHistory: [
+                  {
+                    id: `temp-${Date.now()}`,
+                    product_id: targetProduct.id,
+                    product: { name_ar: targetProduct.name_ar },
+                    price_type: submittedType,
+                    old_price: oldPrice,
+                    new_price: submittedPrice,
+                    reason: submittedReason,
+                    effective_at: new Date().toISOString(),
+                  },
+                  ...prev.priceHistory,
+                ].slice(0, 20),
+              }));
+
+              try {
+                const res = await updateProductPriceAction({
+                  productId: targetProduct.id,
+                  priceType: submittedType,
+                  newPrice: submittedPrice,
+                  reason: submittedReason,
+                });
+                if (!res.success) {
+                  void refresh(true);
+                  alert(res.message);
+                  return;
+                }
+                void refresh(true);
+              } catch (err) {
+                void refresh(true);
+                alert(err instanceof Error ? err.message : "تعذر تحديث السعر");
+              }
             }}
             className="bg-white rounded-2xl p-6 max-w-md w-full space-y-3 text-xs"
           >
@@ -194,7 +493,7 @@ export default function ProductsPage() {
             </div>
             <div>
               <label className="block font-bold mb-1">السعر الجديد</label>
-              <input type="number" step="0.5" required value={newPriceVal} onChange={(e) => setNewPriceVal(Number(e.target.value))} className="w-full h-10 px-3 border rounded-lg font-black" />
+              <NumericInput step="0.5" required value={newPriceVal} onChange={(e) => setNewPriceVal(Number(e.target.value))} className="w-full h-10 px-3 border rounded-lg font-black" />
             </div>
             <div>
               <label className="block font-bold mb-1">السبب *</label>
@@ -208,28 +507,341 @@ export default function ProductsPage() {
         </div>
       )}
 
+      {taxModalProduct && (
+        <div className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4">
+          <form
+            onSubmit={async (event) => {
+              event.preventDefault();
+              try {
+                await updateProductTaxAction({
+                  productId: taxModalProduct.id,
+                  vat_exempt: taxForm.vat_exempt,
+                  vat_rate_override: taxForm.vat_rate_override === "" ? null : Number(taxForm.vat_rate_override),
+                });
+                setTaxModalProduct(null);
+                await refresh(true);
+                alert("تم حفظ إعدادات ضريبة الصنف بنجاح.");
+              } catch (error) {
+                alert(error instanceof Error ? error.message : "تعذر حفظ إعدادات ضريبة الصنف.");
+              }
+            }}
+            className="bg-white rounded-xl p-6 max-w-md w-full space-y-4"
+          >
+            <div className="flex items-center justify-between border-b pb-3">
+              <h3 className="font-extrabold">ضريبة {taxModalProduct.name_ar}</h3>
+              <button type="button" onClick={() => setTaxModalProduct(null)} aria-label="إغلاق"><X className="w-5 h-5" /></button>
+            </div>
+            <label className="flex items-center gap-2 text-sm font-bold">
+              <input type="checkbox" checked={taxForm.vat_exempt} onChange={(event) => setTaxForm({ ...taxForm, vat_exempt: event.target.checked })} />
+              <span>الصنف معفى من الضريبة</span>
+            </label>
+            <label className="block text-xs font-bold">معدل خاص للصنف (%)
+              <NumericInput min="0" max="100" step="0.01" value={taxForm.vat_rate_override} onChange={(event) => setTaxForm({ ...taxForm, vat_rate_override: event.target.value })} className="mt-1 w-full h-10 px-3 border rounded-lg" disabled={taxForm.vat_exempt} />
+              <span className="mt-1 block font-normal text-muted">اتركه فارغًا لاستخدام معدل الشركة الساري بتاريخ الفاتورة.</span>
+            </label>
+            <div className="flex justify-end gap-2 border-t pt-3">
+              <Button type="button" variant="outline" onClick={() => setTaxModalProduct(null)}>إلغاء</Button>
+              <Button type="submit">حفظ الضريبة</Button>
+            </div>
+          </form>
+        </div>
+      )}
+
       {/* Add Product Modal */}
-      {showAddProduct && (
+      {settingsModalProduct && (
+        <div className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4">
+          <div className="bg-white rounded-2xl p-6 max-w-2xl w-full space-y-4 text-xs max-h-[90vh] overflow-y-auto shadow-2xl">
+            <div className="flex justify-between items-center border-b pb-3">
+              <div>
+                <h3 className="font-extrabold text-base">إعدادات الصنف والمقاسات ووزن الشيكارة — {settingsModalProduct.name_ar}</h3>
+                <p className="text-[11px] text-muted mt-0.5">إدارة مقاسات الصنف وأوزان الشكاير على مستوى الشركة أو لكل مقاس</p>
+              </div>
+              <button type="button" onClick={() => setSettingsModalProduct(null)}><X className="w-5 h-5" /></button>
+            </div>
+
+            {settingsError && <p role="alert" className="rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 font-bold text-rose-800">{settingsError}</p>}
+            {settingsSuccess && <p role="status" className="rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2 font-bold text-emerald-800">{settingsSuccess}</p>}
+
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-3 bg-gray-50 p-3 rounded-xl border">
+              <div>
+                <label className="block font-bold mb-1">الشركة / المصنع</label>
+                <select
+                  value={settingsBrandId}
+                  onChange={(e) => {
+                    const bId = e.target.value;
+                    setSettingsBrandId(bId);
+                    const brand = brands.find((b) => b.id === bId);
+                    setBrandDefaultWeight(brand?.default_bag_weight_kg != null ? String(brand.default_bag_weight_kg) : "");
+                  }}
+                  className="w-full h-9 px-2 bg-white border rounded-lg font-bold"
+                >
+                  <option value="">بدون شركة محددة</option>
+                  {brands.map((b) => <option key={b.id} value={b.id}>{b.name_ar}</option>)}
+                </select>
+              </div>
+              <div>
+                <label className="block font-bold mb-1">الباركود (Barcode)</label>
+                <input
+                  value={settingsBarcode}
+                  onChange={(e) => setSettingsBarcode(e.target.value)}
+                  placeholder="امسح أو أدخل الباركود..."
+                  className="w-full h-9 px-2 bg-white border rounded-lg font-mono font-bold"
+                />
+              </div>
+              <div>
+                <label className="block font-bold mb-1">حد إعادة الطلب (الحد الأدنى للمخزون)</label>
+                <NumericInput
+                  min="0"
+                  step="0.001"
+                  value={settingsMinReorder}
+                  onChange={(e) => setSettingsMinReorder(Math.max(0, Number(e.target.value)))}
+                  className="w-full h-9 px-2 bg-white border rounded-lg font-bold"
+                />
+              </div>
+              <div>
+                <label className="block font-bold mb-1">وزن الشيكارة الافتراضي للشركة (كجم)</label>
+                <div className="flex gap-1.5">
+                  <NumericInput
+                    step="0.1"
+                    min="0"
+                    placeholder="مثال: 50"
+                    value={brandDefaultWeight}
+                    onChange={(e) => setBrandDefaultWeight(e.target.value)}
+                    className="w-full h-9 px-2 bg-white border rounded-lg font-bold"
+                    disabled={!settingsBrandId}
+                  />
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    disabled={!settingsBrandId || settingsBusy}
+                    onClick={async () => {
+                      setSettingsBusy(true);
+                      setSettingsError("");
+                      setSettingsSuccess("");
+                      const res = await updateBrandBagWeightAction({
+                        brand_id: settingsBrandId,
+                        default_bag_weight_kg: brandDefaultWeight ? Number(brandDefaultWeight) : null,
+                      });
+                      setSettingsBusy(false);
+                      if (!res.success) { setSettingsError(res.message); return; }
+                      setSettingsSuccess("تم حفظ وزن الشيكارة للشركة بنجاح.");
+                      await refresh(true);
+                    }}
+                  >
+                    حفظ للشركة
+                  </Button>
+                </div>
+              </div>
+              <div className="md:col-span-2">
+                <label className="block font-bold mb-1">وزن الشيكارة لهذا الصنف (كجم — للأسمنت والشكائر)</label>
+                <div className="flex gap-1.5">
+                  <NumericInput
+                    step="0.1"
+                    min="0"
+                    placeholder="يرث من الشركة"
+                    value={settingsBagWeight}
+                    onChange={(e) => setSettingsBagWeight(e.target.value)}
+                    className="w-full h-9 px-2 bg-white border rounded-lg font-bold"
+                  />
+                  <Button
+                    type="button"
+                    size="sm"
+                    disabled={settingsBusy}
+                    onClick={async () => {
+                      setSettingsBusy(true);
+                      setSettingsError("");
+                      setSettingsSuccess("");
+                      const res = await updateProductSettingsAction({
+                        product_id: settingsModalProduct.id,
+                        brand_id: settingsBrandId || null,
+                        bag_weight_kg: settingsBagWeight ? Number(settingsBagWeight) : null,
+                        min_reorder_qty: settingsMinReorder,
+                        barcode: settingsBarcode.trim() || null,
+                      });
+                      setSettingsBusy(false);
+                      if (!res.success) { setSettingsError(res.message); return; }
+                      setSettingsSuccess(res.message || "تم حفظ إعدادات الصنف بنجاح.");
+                      await refresh(true);
+                    }}
+                  >
+                    حفظ إعدادات الصنف
+                  </Button>
+                </div>
+              </div>
+            </div>
+
+            <div className="space-y-2 border rounded-xl p-3">
+              <h4 className="font-extrabold text-sm">قائمة مقاسات الصنف (المتوفر والرصيد لكل مقاس)</h4>
+              <table className="w-full text-right border text-xs">
+                <thead className="bg-gray-100">
+                  <tr>
+                    <th className="p-2">المقاس</th>
+                    <th className="p-2 text-center">القطر (مم)</th>
+                    <th className="p-2 text-center">وزن الشيكارة الفعلي (كجم)</th>
+                    <th className="p-2 text-center">الرصيد بالمقاس</th>
+                    <th className="p-2 text-center">إجراءات</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y">
+                  {sizes.filter((s) => s.product_id === settingsModalProduct.id).length === 0 ? (
+                    <tr><td colSpan={5} className="p-3 text-center text-muted">لا توجد مقاسات مسجلة لهذا الصنف بعد. أضف مقاساً أدناه.</td></tr>
+                  ) : sizes.filter((s) => s.product_id === settingsModalProduct.id).map((s) => {
+                    const effWeight = resolveEffectiveBagWeightKg({
+                      sizeBagWeightKg: s.bag_weight_kg,
+                      productBagWeightKg: settingsBagWeight || settingsModalProduct.bag_weight_kg,
+                      brandDefaultBagWeightKg: brandDefaultWeight || settingsModalProduct.brand?.default_bag_weight_kg,
+                    });
+                    return (
+                      <tr key={s.id}>
+                        <td className="p-2 font-extrabold">{s.size_label}</td>
+                        <td className="p-2 text-center">{s.diameter_mm ?? "-"}</td>
+                        <td className="p-2 text-center">
+                          {effWeight ? `${effWeight} كجم` : "-"}
+                          {s.bag_weight_kg != null ? " (مخصص)" : brandDefaultWeight ? " (من الشركة)" : ""}
+                        </td>
+                        <td className="p-2 text-center font-bold">{Number(s.stock_qty || 0)}</td>
+                        <td className="p-2 text-center">
+                          <div className="flex justify-center gap-1">
+                            <Button
+                              type="button"
+                              size="sm"
+                              variant="outline"
+                              onClick={() => {
+                                setEditingSizeId(s.id);
+                                setNewSizeLabel(s.size_label);
+                                setNewSizeDiameter(s.diameter_mm != null ? String(s.diameter_mm) : "");
+                                setNewSizeBagWeight(s.bag_weight_kg != null ? String(s.bag_weight_kg) : "");
+                                setNewSizeStock(Number(s.stock_qty || 0));
+                              }}
+                            >
+                              تعديل
+                            </Button>
+                            <Button
+                              type="button"
+                              size="sm"
+                              variant="destructive"
+                              onClick={async () => {
+                                if (!confirm(`حذف المقاس ${s.size_label}؟`)) return;
+                                const res = await deleteProductSizeAction(s.id);
+                                if (!res.success) { setSettingsError(res.message); return; }
+                                await refresh(true);
+                              }}
+                            >
+                              حذف
+                            </Button>
+                          </div>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+
+              <form
+                onSubmit={async (e) => {
+                  e.preventDefault();
+                  setSettingsBusy(true);
+                  setSettingsError("");
+                  setSettingsSuccess("");
+                  const existingCount = sizes.filter((s) => s.product_id === settingsModalProduct.id).length;
+                  const res = await saveProductSizeAction({
+                    id: editingSizeId || undefined,
+                    product_id: settingsModalProduct.id,
+                    warehouse_id: newSizeWarehouseId || null,
+                    size_label: newSizeLabel,
+                    diameter_mm: newSizeDiameter ? Number(newSizeDiameter) : null,
+                    bag_weight_kg: newSizeBagWeight ? Number(newSizeBagWeight) : null,
+                    stock_qty: newSizeStock,
+                    sort_order: editingSizeId ? 0 : existingCount + 1,
+                    is_active: true,
+                  });
+                  setSettingsBusy(false);
+                  if (!res.success) { setSettingsError(res.message); return; }
+                  setEditingSizeId(null);
+                  setNewSizeLabel("");
+                  setNewSizeDiameter("");
+                  setNewSizeBagWeight("");
+                  setNewSizeStock(0);
+                  setSettingsSuccess(res.message || "تم حفظ المقاس بنجاح.");
+                  await refresh(true);
+                }}
+                className="grid grid-cols-2 sm:grid-cols-6 gap-2 pt-3 border-t items-end"
+              >
+                <div>
+                  <label className="block font-bold mb-1">اسم المقاس *</label>
+                  <input required placeholder="مثال: 12 مم" value={newSizeLabel} onChange={(e) => setNewSizeLabel(e.target.value)} className="w-full h-9 px-2 border rounded-lg font-bold" />
+                </div>
+                <div>
+                  <label className="block font-bold mb-1">القطر (مم)</label>
+                  <NumericInput step="0.5" min="0" value={newSizeDiameter} onChange={(e) => setNewSizeDiameter(e.target.value)} className="w-full h-9 px-2 border rounded-lg" />
+                </div>
+                <div>
+                  <label className="block font-bold mb-1">شيكارة مخصصة (كجم)</label>
+                  <NumericInput step="0.1" min="0" placeholder="يرث الشركة" value={newSizeBagWeight} onChange={(e) => setNewSizeBagWeight(e.target.value)} className="w-full h-9 px-2 border rounded-lg" />
+                </div>
+                <div>
+                  <label className="block font-bold mb-1">الرصيد بالمخزن</label>
+                  <NumericInput step="0.001" min="0" value={newSizeStock} onChange={(e) => setNewSizeStock(Number(e.target.value))} className="w-full h-9 px-2 border rounded-lg font-bold" />
+                </div>
+                <div>
+                  <label className="block font-bold mb-1">المخزن للترحيل</label>
+                  <select value={newSizeWarehouseId} onChange={(e) => setNewSizeWarehouseId(e.target.value)} className="w-full h-9 px-2 border rounded-lg font-bold bg-white">
+                    <option value="">اختر المخزن</option>
+                    {warehouses.filter((w) => !w.is_scrap_yard).map((w) => <option key={w.id} value={w.id}>{w.name_ar}</option>)}
+                  </select>
+                </div>
+                <div className="flex gap-1">
+                  <Button type="submit" disabled={settingsBusy} className="flex-1 h-9">{editingSizeId ? "حفظ التعديل" : "إضافة مقاس"}</Button>
+                  {editingSizeId && (
+                    <Button type="button" variant="outline" className="h-9" onClick={() => { setEditingSizeId(null); setNewSizeLabel(""); setNewSizeDiameter(""); setNewSizeBagWeight(""); setNewSizeStock(0); }}>إلغاء</Button>
+                  )}
+                </div>
+              </form>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {showAddProduct && (() => {
+        const selectedCategoryName = String(categories.find((c) => c.id === newProd.category_id)?.name_ar || "");
+        const selectedUnitCode = String(units.find((u) => u.id === newProd.base_unit_id)?.code || "");
+        const isSteelCategory = selectedCategoryName.includes("حديد");
+        const isBagUnit = selectedUnitCode === "BAG" || selectedCategoryName.includes("أسمنت") || selectedCategoryName.includes("جبس");
+        return (
         <div className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4">
           <form
             onSubmit={async (e) => {
               e.preventDefault();
-              await createProductAction({
-                organization_id: ORG_ID,
-                category_id: newProd.category_id,
-                code: newProd.code || `PRD-${Date.now().toString().slice(-4)}`,
-                name_ar: newProd.name_ar,
-                base_unit_id: newProd.base_unit_id,
-                steel_diameter_mm: newProd.steel_diameter_mm ? Number(newProd.steel_diameter_mm) : null,
-                bag_weight_kg: newProd.bag_weight_kg ? Number(newProd.bag_weight_kg) : null,
-                current_sale_price: newProd.current_sale_price,
-                wholesale_price: newProd.wholesale_price,
-                vip_price: newProd.vip_price,
-                replacement_cost: newProd.replacement_cost,
-                min_reorder_qty: newProd.min_reorder_qty,
+              setAddProductError("");
+              const draft = { ...newProd };
+              if (draft.current_sale_price < 0 || draft.wholesale_price < 0 || draft.vip_price < 0 || draft.replacement_cost < 0) {
+                setAddProductError("الأسعار والتكلفة لا يمكن أن تكون قيماً سالبة.");
+                return;
+              }
+              const res = await createProductAction({
+                organization_id: organizationId,
+                category_id: draft.category_id,
+                barcode: draft.barcode.trim() || null,
+                name_ar: draft.name_ar.trim(),
+                base_unit_id: draft.base_unit_id,
+                steel_diameter_mm: isSteelCategory && draft.steel_diameter_mm ? Number(draft.steel_diameter_mm) : null,
+                bag_weight_kg: isBagUnit && draft.bag_weight_kg ? Number(draft.bag_weight_kg) : null,
+                current_sale_price: draft.current_sale_price,
+                wholesale_price: draft.wholesale_price,
+                vip_price: draft.vip_price,
+                replacement_cost: draft.replacement_cost,
+                vat_exempt: draft.vat_exempt,
+                vat_rate_override: draft.vat_rate_override === "" ? null : Number(draft.vat_rate_override),
+                min_reorder_qty: draft.min_reorder_qty,
               });
+              if (!res.success) {
+                setAddProductError(res.message);
+                return;
+              }
               setShowAddProduct(false);
-              await loadData();
+              setNewProd(createInitialNewProduct(categories?.[0]?.id || "", defaultUnitForCategory(categories?.[0]?.id || "")));
+              await refresh(true);
             }}
             className="bg-white rounded-2xl p-6 max-w-lg w-full space-y-3 text-xs max-h-[90vh] overflow-y-auto"
           >
@@ -237,14 +849,30 @@ export default function ProductsPage() {
               <h3 className="font-extrabold text-base">إضافة صنف جديد للدليل</h3>
               <button type="button" onClick={() => setShowAddProduct(false)}><X className="w-5 h-5" /></button>
             </div>
+            {addProductError && <p role="alert" className="rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 font-bold text-rose-800">{addProductError}</p>}
             <div className="grid grid-cols-2 gap-3">
               <div className="col-span-2">
                 <label className="block font-bold mb-1">اسم الصنف *</label>
                 <input required value={newProd.name_ar} onChange={(e) => setNewProd({ ...newProd, name_ar: e.target.value })} className="w-full h-9 px-3 border rounded-lg" />
               </div>
               <div>
+                <label className="block font-bold mb-1">الباركود (اختياري)</label>
+                <input placeholder="امسح أو اكتب الباركود..." value={newProd.barcode} onChange={(e) => setNewProd({ ...newProd, barcode: e.target.value })} className="w-full h-9 px-3 border rounded-lg font-mono" />
+              </div>
+              <div>
+                <label className="block font-bold mb-1">حد إعادة الطلب (الحد الأدنى)</label>
+                <NumericInput min="0" step="0.001" value={newProd.min_reorder_qty} onChange={(e) => setNewProd({ ...newProd, min_reorder_qty: Math.max(0, Number(e.target.value)) })} className="w-full h-9 px-2 border rounded-lg font-bold" />
+              </div>
+              <div>
                 <label className="block font-bold mb-1">التصنيف</label>
-                <select value={newProd.category_id} onChange={(e) => setNewProd({ ...newProd, category_id: e.target.value })} className="w-full h-9 px-2 border rounded-lg font-bold">
+                <select
+                  value={newProd.category_id}
+                  onChange={(e) => {
+                    const nextCatId = e.target.value;
+                    setNewProd({ ...newProd, category_id: nextCatId, base_unit_id: defaultUnitForCategory(nextCatId) });
+                  }}
+                  className="w-full h-9 px-2 border rounded-lg font-bold"
+                >
                   {categories.map((c) => <option key={c.id} value={c.id}>{c.name_ar}</option>)}
                 </select>
               </div>
@@ -254,21 +882,41 @@ export default function ProductsPage() {
                   {units.map((u) => <option key={u.id} value={u.id}>{u.name_ar}</option>)}
                 </select>
               </div>
-              <div>
-                <label className="block font-bold mb-1">قطر السيخ مم (للحديد فقط)</label>
-                <input type="number" step="0.5" value={newProd.steel_diameter_mm} onChange={(e) => setNewProd({ ...newProd, steel_diameter_mm: e.target.value })} className="w-full h-9 px-2 border rounded-lg" />
-              </div>
-              <div>
-                <label className="block font-bold mb-1">وزن الشيكارة كجم (للأسمنت فقط)</label>
-                <input type="number" step="1" value={newProd.bag_weight_kg} onChange={(e) => setNewProd({ ...newProd, bag_weight_kg: e.target.value })} className="w-full h-9 px-2 border rounded-lg" />
-              </div>
+              {isSteelCategory && (
+                <div>
+                  <label className="block font-bold mb-1">قطر السيخ (مم)</label>
+                  <NumericInput step="0.5" min="0" value={newProd.steel_diameter_mm} onChange={(e) => setNewProd({ ...newProd, steel_diameter_mm: e.target.value })} className="w-full h-9 px-2 border rounded-lg" />
+                </div>
+              )}
+              {isBagUnit && (
+                <div>
+                  <label className="block font-bold mb-1">وزن الشيكارة (كجم)</label>
+                  <NumericInput step="1" min="0" value={newProd.bag_weight_kg} onChange={(e) => setNewProd({ ...newProd, bag_weight_kg: e.target.value })} className="w-full h-9 px-2 border rounded-lg" />
+                </div>
+              )}
               <div>
                 <label className="block font-bold mb-1">سعر البيع القطاعي</label>
-                <input type="number" required value={newProd.current_sale_price} onChange={(e) => setNewProd({ ...newProd, current_sale_price: Number(e.target.value) })} className="w-full h-9 px-2 border rounded-lg font-bold" />
+                <NumericInput required min="0" step="0.01" value={newProd.current_sale_price} onChange={(e) => setNewProd({ ...newProd, current_sale_price: Number(e.target.value) })} className="w-full h-9 px-2 border rounded-lg font-bold" />
+              </div>
+              <div>
+                <label className="block font-bold mb-1">سعر المقاول / الجملة (اختياري)</label>
+                <NumericInput min="0" step="0.01" placeholder="تلقائي إذا تُرك 0" value={newProd.wholesale_price} onChange={(e) => setNewProd({ ...newProd, wholesale_price: Number(e.target.value) })} className="w-full h-9 px-2 border rounded-lg font-bold" />
+              </div>
+              <div>
+                <label className="block font-bold mb-1">سعر VIP (اختياري)</label>
+                <NumericInput min="0" step="0.01" placeholder="تلقائي إذا تُرك 0" value={newProd.vip_price} onChange={(e) => setNewProd({ ...newProd, vip_price: Number(e.target.value) })} className="w-full h-9 px-2 border rounded-lg font-bold" />
               </div>
               <div>
                 <label className="block font-bold mb-1">تكلفة التوريد الحالية</label>
-                <input type="number" required value={newProd.replacement_cost} onChange={(e) => setNewProd({ ...newProd, replacement_cost: Number(e.target.value) })} className="w-full h-9 px-2 border rounded-lg font-bold" />
+                <NumericInput required min="0" step="0.01" value={newProd.replacement_cost} onChange={(e) => setNewProd({ ...newProd, replacement_cost: Number(e.target.value) })} className="w-full h-9 px-2 border rounded-lg font-bold" />
+              </div>
+              <label className="col-span-2 flex items-center gap-2 font-bold">
+                <input type="checkbox" checked={newProd.vat_exempt} onChange={(event) => setNewProd({ ...newProd, vat_exempt: event.target.checked })} />
+                <span>الصنف معفى من ضريبة القيمة المضافة</span>
+              </label>
+              <div className="col-span-2">
+                <label className="block font-bold mb-1">معدل خاص للصنف (%)، اتركه فارغًا لاستخدام معدل الشركة</label>
+                <NumericInput min="0" max="100" step="0.01" value={newProd.vat_rate_override} onChange={(event) => setNewProd({ ...newProd, vat_rate_override: event.target.value })} className="w-full h-9 px-2 border rounded-lg" disabled={newProd.vat_exempt} />
               </div>
             </div>
             <div className="flex justify-end gap-2 pt-2">
@@ -277,7 +925,8 @@ export default function ProductsPage() {
             </div>
           </form>
         </div>
-      )}
+        );
+      })()}
     </AppShell>
   );
 }

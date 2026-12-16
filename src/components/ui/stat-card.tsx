@@ -54,7 +54,7 @@ export function StatCard({
         <span>{title}</span>
         {icon && <div className="text-muted/80">{renderIcon()}</div>}
       </div>
-      <div className="flex items-baseline gap-1.5 text-xl font-extrabold text-foreground tracking-tight">
+      <div className="flex min-h-7 items-baseline gap-1.5 text-xl font-extrabold text-foreground tracking-tight">
         <span>{value}</span>
         {unit && <span className="text-xs font-normal text-muted">{unit}</span>}
       </div>

@@ -1,6 +1,6 @@
 "use client";
 
-import React from "react";
+import React, { useEffect, useState } from "react";
 import Link from "next/link";
 import { useParams } from "next/navigation";
 import {
@@ -14,28 +14,66 @@ import {
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { formatCurrency, formatDate } from "@/lib/utils";
+import { createClient } from "@/lib/supabase/client";
 
 export default function VoucherPrintPage() {
   const params = useParams();
-  const voucherId = params?.id as string || "REC-2026-0040";
+  const voucherId = params?.id as string;
+  const [voucherData, setVoucherData] = useState<any>(null);
+  const [organizationName, setOrganizationName] = useState("");
+  const [loading, setLoading] = useState(true);
 
-  const isReceipt = !voucherId.startsWith("PAY");
+  useEffect(() => {
+    let active = true;
+    const loadVoucher = async () => {
+      if (!voucherId) {
+        setLoading(false);
+        return;
+      }
+      const supabase = createClient();
+      const [receiptResult, paymentResult] = await Promise.all([
+        supabase.from("receipts").select("*").eq("receipt_number", voucherId).maybeSingle(),
+        supabase.from("payments").select("*").eq("payment_number", voucherId).maybeSingle(),
+      ]);
+      const receipt = receiptResult.data;
+      const payment = paymentResult.data;
+      const source = receipt || payment;
+      if (!source) {
+        if (active) setLoading(false);
+        return;
+      }
+      const isReceipt = Boolean(receipt);
+      const [partyResult, cashboxResult, actorResult, organizationResult] = await Promise.all([
+        isReceipt
+          ? supabase.from("customers").select("name_ar").eq("id", receipt.customer_id).maybeSingle()
+          : supabase.from("suppliers").select("name_ar").eq("id", payment.supplier_id).maybeSingle(),
+        supabase.from("cashboxes").select("name_ar").eq("id", source.cashbox_id).maybeSingle(),
+        supabase.from("profiles").select("full_name").eq("id", isReceipt ? receipt.received_by : payment.paid_by).maybeSingle(),
+        supabase.from("organizations").select("name_ar").eq("id", source.organization_id).maybeSingle(),
+      ]);
+      if (!active) return;
+      setVoucherData({
+        voucher_number: isReceipt ? receipt.receipt_number : payment.payment_number,
+        voucher_date: isReceipt ? receipt.receipt_date : payment.payment_date,
+        type: isReceipt ? "RECEIPT" : "PAYMENT",
+        amount: Number(source.amount),
+        party_name: partyResult.data?.name_ar || "-",
+        payment_method: source.payment_method || "-",
+        cashbox_name: cashboxResult.data?.name_ar || "-",
+        notes: source.notes || "-",
+        received_by_name: actorResult.data?.full_name || "-",
+      });
+      setOrganizationName(organizationResult.data?.name_ar || "");
+      setLoading(false);
+    };
+    void loadVoucher();
+    return () => { active = false; };
+  }, [voucherId]);
 
-  const voucherData = {
-    voucher_number: voucherId,
-    voucher_date: "2026-11-21",
-    type: isReceipt ? "RECEIPT" : "PAYMENT",
-    amount: 100000,
-    amount_in_words: "مائة ألف جنيه مصري لا غير",
-    party_name: isReceipt ? "شركة المعمار الحديث للمقاولات" : "شركة العز لصناعة حديد التسليح",
-    payment_method: "CASH",
-    cashbox_name: "خزينة المعرض الرئيسية",
-    notes: isReceipt
-      ? "تحصيل نقدي تحت حساب فاتورة المبيعات رقم INV-2026-0042"
-      : "سداد دفعة نقدية تحت حساب توريد حديد تسليح عز 10 مم",
-    received_by_name: "سارة حسن عبد الرحمن (كاشير)",
-    approved_by_name: "أحمد عبد الله مصطفى (مدير الحسابات)",
-  };
+  if (loading) return <div className="min-h-screen grid place-items-center text-sm font-bold">جاري تحميل السند...</div>;
+  if (!voucherData) return <div className="min-h-screen grid place-items-center p-6 text-center"><div><h1 className="text-lg font-extrabold">السند غير موجود</h1><p className="mt-2 text-sm text-gray-600">لا يوجد سند قبض أو صرف فعلي بهذا الرقم في قاعدة البيانات.</p><Link href="/finance" className="mt-4 inline-flex items-center gap-2 text-sm font-bold text-primary"><ArrowRight className="h-4 w-4" />العودة للخزينة</Link></div></div>;
+
+  const isReceipt = voucherData.type === "RECEIPT";
 
   return (
     <div className="min-h-screen bg-gray-100 p-4 md:p-8 print:p-0 print:bg-white text-gray-900 font-sans">
@@ -68,7 +106,7 @@ export default function VoucherPrintPage() {
             </div>
             <div>
               <h1 className="text-lg font-black text-gray-900">
-                مؤسسة النصر لمواد البناء
+                {organizationName}
               </h1>
               <p className="text-[11px] text-gray-500 font-semibold">
                 طريق الواحات - 6 أكتوبر | ت: 0233445566 | س.ت: 109823
@@ -108,9 +146,7 @@ export default function VoucherPrintPage() {
 
             <div>
               <span className="text-gray-500 block mb-0.5">مبلغ وقدره (كتابة وتفقيطاً):</span>
-              <span className="font-bold text-gray-800 block">
-                {voucherData.amount_in_words}
-              </span>
+              <span className="font-bold text-gray-800 block">غير متاح</span>
             </div>
           </div>
 
@@ -150,7 +186,7 @@ export default function VoucherPrintPage() {
           <div>
             <div className="text-gray-500 mb-8 font-semibold">المدير المالي والحسابات</div>
             <div className="border-t border-dashed border-gray-400 pt-1 font-bold text-gray-800">
-              {voucherData.approved_by_name}
+              -
             </div>
           </div>
         </div>

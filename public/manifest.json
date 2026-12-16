@@ -3,10 +3,32 @@
   "short_name": "شركه شديد ERP",
   "description": "نظام متكامل لإدارة تجارة الحديد والأسمنت ومواد البناء والمخازن والخزينة",
   "start_url": "/",
+  "scope": "/",
   "display": "standalone",
+  "display_override": ["standalone", "minimal-ui"],
   "dir": "rtl",
   "lang": "ar",
   "background_color": "#f4f6f9",
   "theme_color": "#e97825",
-  "icons": []
+  "categories": ["business", "productivity"],
+  "icons": [
+    {
+      "src": "/icons/app-icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any maskable"
+    },
+    {
+      "src": "/icons/app-icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any maskable"
+    },
+    {
+      "src": "/icons/app-icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any"
+    }
+  ]
 }

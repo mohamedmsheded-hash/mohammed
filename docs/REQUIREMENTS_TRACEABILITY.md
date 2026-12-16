@@ -19,7 +19,7 @@
 | **REQ-SAL-03** | ثبات أرباح الفاتورة القديمة عند ارتفاع سعر السوق الحالي | `page-sales`, `page-reports` | `sales_invoice_lines`, `cost_allocations` | `reports.service.ts` | اختبار: شراء بـ 80، بيع بـ 100، تحديث السوق لـ 120 -> الربح التاريخي يظل 20 |
 | **REQ-FIN-01** | سندات القبض وتحصيل مديونيات العملاء وتخصيصها | `page-finance`, `page-customers` | `receipts`, `receipt_allocations`, `cash_movements` | `finance.service.ts` | تحصيل دفعة وتخفيض مديونية العميل وربطها بالفاتورة في الخزينة |
 | **REQ-FIN-02** | سندات الصرف والمصروفات وسداد الموردين | `page-finance`, `page-expenses` | `payments`, `payment_allocations`, `cash_movements` | `finance.service.ts` | صرف مستحقات مورد وتخفيض رصيد الخزينة مع منع التكرار |
-| **REQ-FIN-03** | إغلاق الوردية والمطابقة النقدية اليومية | `page-finance` | `cash_sessions`, `cash_movements` | `cash_session.service.ts` | مطابقة النقدية بالدرج مع الرصيد الدفتري وتسجيل الفروق |
+| **REQ-FIN-03** | المطابقة النقدية اليومية | `page-finance` | `cashboxes`, `cash_movements` | `page-finance` | مطابقة النقدية الفعلية مع دفتر الحركات وتسجيل الفروق |
 | **REQ-RET-01** | المرتجعات المربوطة بالفاتورة الأصلية وعزل التوالف | `page-returns` | `sales_returns`, `reversal_documents` | `returns.service.ts` | إنشاء مرتجع بضاعة صالحة بالتكلفة التاريخية وتوجيه التالف لمخزن العزل |
 | **REQ-DEL-01** | أوامر التوصيل والتسليم على دفعات بالمواقع | `page-delivery` | `delivery_orders`, `vehicles`, `drivers` | `delivery.service.ts` | تسليم 10 أطنان من فاتورة 50 طن ومنع خصم المخزون المزدوج |
 | **REQ-XLS-01** | استيراد Excel خماسي المراحل مع كشف الأخطاء | `page-excel` | `import_jobs`, `import_job_rows` | `excel_import.service.ts` | رفع ملف أصناف غير مكتمل، تشغيل Dry Run، وتنزيل تقرير الأخطاء |

@@ -10,13 +10,23 @@ import {
   BookmarkCheck,
   ShieldCheck,
   X,
+  Plus,
+  Pencil,
+  Archive,
+  RotateCcw,
 } from "lucide-react";
 import { AppShell } from "@/components/layout/app-shell";
 import { StatCard } from "@/components/ui/stat-card";
 import { Button } from "@/components/ui/button";
-import { formatCurrency } from "@/lib/utils";
+import { NumericInput } from "@/components/ui/numeric-input";
+import { formatCurrency, formatUnitLabel } from "@/lib/utils";
 import { createClient } from "@/lib/supabase/client";
-import { createStockAdjustmentAction, transferStockAction } from "@/server/actions/inventory";
+import { useRealtimeRefresh } from "@/lib/supabase/realtime";
+import { kgToTons, tonsToKg } from "@/lib/weight-conversion";
+import { createStockAdjustmentAction, transferStockAction, type StockAdjustmentFieldErrors } from "@/server/actions/inventory";
+import { saveWarehouseAction, setWarehouseActiveAction } from "@/server/actions/masters";
+import { useShell } from "@/components/layout/shell-context";
+import { hasPermission } from "@/lib/auth/permissions";
 
 interface StockRow {
   productId: string;
@@ -35,66 +45,136 @@ interface StockRow {
   replacementCost: number;
 }
 
-const ORG_ID = "a0000000-0000-0000-0000-000000000001";
-
 export default function InventoryPage() {
+  const { organizationId, userAccess, activeBranchId } = useShell();
+  const canManageWarehouses = hasPermission(userAccess?.roleCode || "", userAccess?.permissions, "admin_system_settings");
+  const canTransferStock = hasPermission(userAccess?.roleCode || "", userAccess?.permissions, "inventory_transfer");
+  const canAdjustStock = hasPermission(userAccess?.roleCode || "", userAccess?.permissions, "inventory_adjust");
   const [rows, setRows] = useState<StockRow[]>([]);
   const [warehouses, setWarehouses] = useState<any[]>([]);
+  const [allWarehouses, setAllWarehouses] = useState<any[]>([]);
   const [products, setProducts] = useState<any[]>([]);
+  const [unitsList, setUnitsList] = useState<any[]>([]);
+  const [productSizes, setProductSizes] = useState<any[]>([]);
+  const [sizeRows, setSizeRows] = useState<Array<{
+    productId: string;
+    productName: string;
+    productCode: string;
+    sizeId: string;
+    sizeLabel: string;
+    unitLabel: string;
+    totalStockQty: number;
+    warehouseBreakdown: Array<{ warehouseId: string; warehouseName: string; qty: number }>;
+  }>>([]);
+  const [viewMode, setViewMode] = useState<"WAREHOUSES" | "SIZES">("WAREHOUSES");
   const [selectedWh, setSelectedWh] = useState("ALL");
   const [searchQuery, setSearchQuery] = useState("");
+  const [visibleStockCount, setVisibleStockCount] = useState(12);
   const [loading, setLoading] = useState(true);
 
   const [showTransfer, setShowTransfer] = useState(false);
   const [trSourceWh, setTrSourceWh] = useState("");
   const [trTargetWh, setTrTargetWh] = useState("");
   const [trProduct, setTrProduct] = useState("");
+  const [trSizeId, setTrSizeId] = useState("");
   const [trQty, setTrQty] = useState(1);
   const [trReason, setTrReason] = useState("");
+  const [transferError, setTransferError] = useState("");
 
   const [showAdjust, setShowAdjust] = useState(false);
   const [adjWh, setAdjWh] = useState("");
   const [adjProduct, setAdjProduct] = useState("");
+  const [adjSizeId, setAdjSizeId] = useState("");
   const [adjType, setAdjType] = useState<"ADD" | "SUB">("ADD");
   const [adjQty, setAdjQty] = useState(1);
   const [adjReason, setAdjReason] = useState("");
+  const [adjustFieldErrors, setAdjustFieldErrors] = useState<StockAdjustmentFieldErrors>({});
   const [busy, setBusy] = useState(false);
+  const [actionError, setActionError] = useState("");
+  const [actionSuccess, setActionSuccess] = useState("");
+  const [showWarehouseManager, setShowWarehouseManager] = useState(false);
+  const [editingWarehouse, setEditingWarehouse] = useState<any | null>(null);
+  const [warehouseForm, setWarehouseForm] = useState({ name_ar: "", address: "", is_scrap_yard: false });
+  const [warehouseBusy, setWarehouseBusy] = useState(false);
+  const [warehouseError, setWarehouseError] = useState("");
+  const [warehouseSuccess, setWarehouseSuccess] = useState("");
 
-  const loadInventory = async () => {
-    setLoading(true);
+  const loadInventory = async (silent = true) => {
+    if (!silent) setLoading(true);
     const supabase = createClient();
 
-    const [{ data: whs }, { data: prods }, { data: units }, { data: movements }, { data: resData }] =
+    const [{ data: allWhs }, { data: prods }, { data: units }, { data: balances }, { data: resData }, { data: szs }, { data: sizeMovs }] =
       await Promise.all([
-        supabase.from("warehouses").select("*").eq("is_active", true).order("name_ar"),
+        supabase.from("warehouses").select("*").order("name_ar"),
         supabase.from("products").select("*").eq("is_active", true).order("name_ar"),
         supabase.from("units").select("id,code,name_ar"),
-        supabase.from("stock_movements").select("warehouse_id,product_id,quantity"),
+        supabase.from("stock_balances").select("warehouse_id,product_id,balance"),
         supabase
           .from("reservations")
           .select("warehouse_id, status, reservation_lines(product_id, base_quantity, fulfilled_base_qty)")
           .in("status", ["RESERVED", "PARTIAL_DELIVERY"]),
+        supabase.from("product_sizes").select("id,product_id,size_label,stock_qty,is_active").eq("is_active", true).order("sort_order").order("size_label"),
+        supabase.from("stock_movements").select("warehouse_id,product_id,product_size_id,quantity").not("product_size_id", "is", null),
       ]);
 
-    setWarehouses(whs || []);
+    const branchScopedAllWhs = activeBranchId && (allWhs || []).some((w: any) => Boolean(w.branch_id))
+      ? (allWhs || []).filter((w: any) => w.branch_id === activeBranchId)
+      : (allWhs || []);
+    const whs = branchScopedAllWhs.filter((warehouse: any) => warehouse.is_active);
+    setAllWarehouses(branchScopedAllWhs);
+    setWarehouses(whs);
     setProducts(prods || []);
+    setUnitsList(units || []);
+    setProductSizes(szs || []);
     if (whs?.[0]) {
-      setTrSourceWh(whs[0].id);
-      setAdjWh(whs[0].id);
+      setTrSourceWh((prev) => (whs.some((w: any) => w.id === prev) ? prev : whs[0].id));
+      setAdjWh((prev) => (whs.some((w: any) => w.id === prev) ? prev : whs[0].id));
+    } else {
+      setTrSourceWh("");
+      setAdjWh("");
     }
-    if (whs?.[1]) setTrTargetWh(whs[1].id);
+    if (whs?.[1]) setTrTargetWh((prev) => (whs.some((w: any) => w.id === prev) ? prev : whs[1].id));
+    else setTrTargetWh("");
     if (prods?.[0]) {
-      setTrProduct(prods[0].id);
-      setAdjProduct(prods[0].id);
+      setTrProduct((prev) => prev || prods[0].id);
+      setAdjProduct((prev) => prev || prods[0].id);
     }
 
     const unitMap = new Map((units || []).map((u: any) => [u.id, u]));
+    const whMap = new Map((whs || []).map((w: any) => [w.id, w.name_ar]));
+    const sizeWhMap = new Map<string, Map<string, number>>();
+    (sizeMovs || []).forEach((m: any) => {
+      if (!m.product_size_id || !whMap.has(m.warehouse_id)) return;
+      if (!sizeWhMap.has(m.product_size_id)) sizeWhMap.set(m.product_size_id, new Map());
+      const wm = sizeWhMap.get(m.product_size_id)!;
+      wm.set(m.warehouse_id, (wm.get(m.warehouse_id) || 0) + Number(m.quantity || 0));
+    });
+    const compiledSizes = (szs || []).map((sz: any) => {
+      const prod = (prods || []).find((p: any) => p.id === sz.product_id);
+      if (!prod) return null;
+      const u = unitMap.get(prod.base_unit_id);
+      const wm = sizeWhMap.get(sz.id) || new Map<string, number>();
+      const breakdown = Array.from(wm.entries())
+        .map(([wid, qty]) => ({ warehouseId: wid, warehouseName: whMap.get(wid) || "مخزن", qty: Number(qty.toFixed(3)) }))
+        .filter((b) => b.qty !== 0);
+      return {
+        productId: prod.id,
+        productName: prod.name_ar,
+        productCode: prod.code,
+        sizeId: sz.id,
+        sizeLabel: sz.size_label,
+        unitLabel: formatUnitLabel(u?.code || "", u?.name_ar || "وحدة"),
+        totalStockQty: Number(Number(sz.stock_qty || 0).toFixed(3)),
+        warehouseBreakdown: breakdown,
+      };
+    }).filter(Boolean) as typeof sizeRows;
+    setSizeRows(compiledSizes);
 
     // Aggregate physical movements per (warehouse_id, product_id)
     const physicalMap = new Map<string, number>();
-    (movements || []).forEach((m: any) => {
+    (balances || []).forEach((m: any) => {
       const k = `${m.warehouse_id}::${m.product_id}`;
-      physicalMap.set(k, (physicalMap.get(k) || 0) + Number(m.quantity || 0));
+      physicalMap.set(k, Number(m.balance || 0));
     });
 
     // Aggregate unfulfilled reservations per (warehouse_id, product_id) - NEVER deducted from physical!
@@ -139,45 +219,70 @@ export default function InventoryPage() {
     setLoading(false);
   };
 
-  useEffect(() => {
-    void loadInventory();
-  }, []);
+  useRealtimeRefresh(
+    ["warehouses", "products", "units", "stock_movements", "stock_balances", "reservations", "reservation_lines"],
+    () => loadInventory(true),
+    () => !showTransfer && !showAdjust && !busy
+  );
 
-  const filtered = rows.filter((r) => {
-    const matchesWh = selectedWh === "ALL" || r.warehouseId === selectedWh;
+  useEffect(() => {
+    setSelectedWh("ALL");
+    void loadInventory();
+  }, [activeBranchId]);
+
+  const whFilteredRows = rows.filter((r) => selectedWh === "ALL" || r.warehouseId === selectedWh);
+  const filtered = whFilteredRows.filter((r) => {
     const matchesSearch =
       !searchQuery.trim() ||
       r.productName.toLowerCase().includes(searchQuery.toLowerCase()) ||
       r.productCode.toLowerCase().includes(searchQuery.toLowerCase());
-    return matchesWh && matchesSearch;
+    return matchesSearch;
   });
 
-  const totalValuation = rows.reduce((s, r) => s + Math.max(0, r.physicalQty) * r.replacementCost, 0);
-  const totalReservedItems = rows.filter((r) => r.reservedQty > 0).length;
-  const lowStockCount = rows.filter((r) => !r.isScrapYard && r.availableFreeQty <= r.minReorder).length;
+  const totalValuation = whFilteredRows.reduce((s, r) => s + Math.max(0, r.physicalQty) * r.replacementCost, 0);
+  const totalReservedItems = whFilteredRows.filter((r) => r.reservedQty > 0).length;
+  const lowStockCount = whFilteredRows.filter((r) => !r.isScrapYard && r.minReorder > 0 && r.availableFreeQty <= r.minReorder).length;
+  const visibleWarehouseCount = selectedWh === "ALL" ? warehouses.length : warehouses.some((w) => w.id === selectedWh) ? 1 : 0;
+
+  const getProductUnitInfo = (productId: string) => {
+    const prod = products.find((p) => p.id === productId);
+    const unit = prod ? unitsList.find((u) => u.id === prod.base_unit_id) : null;
+    const unitCode = unit?.code || "";
+    const bagWeightKg = prod?.bag_weight_kg ? Number(prod.bag_weight_kg) : null;
+    return {
+      prod,
+      unitName: unit?.name_ar || "وحدة",
+      unitCode,
+      bagWeightKg,
+      kgPerBaseUnit: unitCode === "TON" ? 1000 : unitCode === "BAG" && bagWeightKg && bagWeightKg > 0 ? bagWeightKg : null,
+    };
+  };
 
   return (
     <AppShell title="المخزون والساحات والرصيد المحجوز" breadcrumb="المخزون والجرد">
       <div className="space-y-6">
+        {actionError && <div role="alert" className="rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs font-bold text-rose-800">{actionError}</div>}
+        {actionSuccess && <div role="status" aria-live="polite" className="rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs font-bold text-emerald-800">{actionSuccess}</div>}
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-          <div>
-            <h1 className="text-xl md:text-2xl font-extrabold flex items-center gap-2">
-              <Boxes className="w-6 h-6 text-brand" />
-              <span>أرصدة المخازن والساحات (الفعلي vs المحجوز vs المتاح)</span>
+          <div className="min-w-0">
+            <h1 className="flex items-start gap-2 text-lg font-extrabold leading-snug md:text-2xl">
+              <Boxes className="mt-0.5 h-5 w-5 shrink-0 text-brand md:h-6 md:w-6" />
+              <span className="break-words">أرصدة المخازن والساحات</span>
             </h1>
-            <p className="text-xs text-muted mt-1">
-              الكميات المحجوزة تظهر منفصلة ولا تُخصم من الرصيد الفعلي إلا بعد إصدار فاتورة بيع بالمحجوز
-            </p>
           </div>
-          <div className="flex gap-2">
-            <Button variant="secondary" onClick={() => setShowTransfer(true)}>
+          <div className="flex w-full flex-col gap-2 sm:w-auto sm:flex-row">
+            {canManageWarehouses && <Button className="w-full sm:w-auto" variant="outline" onClick={() => { setWarehouseError(""); setWarehouseSuccess(""); setShowWarehouseManager(true); }}>
+              <Boxes className="w-4 h-4" />
+              <span>إدارة المخازن</span>
+            </Button>}
+            {canTransferStock && <Button className="w-full sm:w-auto" variant="secondary" onClick={() => { setTransferError(""); setTrQty(1); setTrReason(""); setTrSizeId(""); setShowTransfer(true); }}>
               <ArrowRightLeft className="w-4 h-4" />
               <span>تحويل بين المخازن / للتوالف</span>
-            </Button>
-            <Button variant="default" onClick={() => setShowAdjust(true)}>
+            </Button>}
+            {canAdjustStock && <Button className="w-full sm:w-auto" variant="default" onClick={() => { setActionError(""); setAdjustFieldErrors({}); setAdjQty(1); setAdjReason(""); setAdjSizeId(""); setShowAdjust(true); }}>
               <SlidersHorizontal className="w-4 h-4" />
               <span>تسوية جردية</span>
-            </Button>
+            </Button>}
           </div>
         </div>
 
@@ -185,13 +290,30 @@ export default function InventoryPage() {
           <StatCard title="القيمة التقديرية للمخزون" value={formatCurrency(totalValuation)} icon={<ShieldCheck className="w-5 h-5 text-brand" />} />
           <StatCard title="أصناف بها حجوزات مفتوحة" value={totalReservedItems} subtitle="غير مخصومة من الفعلي" icon={<BookmarkCheck className="w-5 h-5 text-blue-600" />} />
           <StatCard title="تنبيهات حد الطلب" value={lowStockCount} icon={<AlertTriangle className="w-5 h-5 text-amber-600" />} />
-          <StatCard title="عدد المخازن والساحات" value={warehouses.length} icon={<Boxes className="w-5 h-5 text-emerald-600" />} />
+          <StatCard title="عدد المخازن والساحات" value={visibleWarehouseCount} icon={<Boxes className="w-5 h-5 text-emerald-600" />} />
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={() => setViewMode("WAREHOUSES")}
+            className={`px-3.5 py-2 rounded-lg text-xs font-extrabold border ${viewMode === "WAREHOUSES" ? "bg-brand text-white border-brand" : "bg-surface border-border text-muted"}`}
+          >
+            أرصدة المخازن ({filtered.length})
+          </button>
+          <button
+            type="button"
+            onClick={() => setViewMode("SIZES")}
+            className={`px-3.5 py-2 rounded-lg text-xs font-extrabold border ${viewMode === "SIZES" ? "bg-nav text-white border-nav" : "bg-surface border-border text-muted"}`}
+          >
+            أرصدة المقاسات التفصيلية ({sizeRows.length})
+          </button>
         </div>
 
         <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="flex gap-1.5 flex-wrap">
+          <div className="flex max-w-full flex-nowrap gap-1.5 overflow-x-auto py-1">
             <button
-              onClick={() => setSelectedWh("ALL")}
+              onClick={() => { setSelectedWh("ALL"); setVisibleStockCount(12); }}
               className={`px-3 py-1.5 rounded-lg text-xs font-bold border ${
                 selectedWh === "ALL" ? "bg-brand text-white border-brand" : "bg-surface border-border text-muted"
               }`}
@@ -201,7 +323,7 @@ export default function InventoryPage() {
             {warehouses.map((w) => (
               <button
                 key={w.id}
-                onClick={() => setSelectedWh(w.id)}
+                onClick={() => { setSelectedWh(w.id); setVisibleStockCount(12); }}
                 className={`px-3 py-1.5 rounded-lg text-xs font-bold border ${
                   selectedWh === w.id ? "bg-nav text-white border-nav" : "bg-surface border-border text-muted"
                 }`}
@@ -212,19 +334,74 @@ export default function InventoryPage() {
             ))}
           </div>
 
-          <div className="relative min-w-[240px]">
+          <div className="relative w-full sm:w-72">
             <Search className="w-4 h-4 text-muted absolute right-3 top-2.5" />
             <input
               type="text"
               placeholder="بحث باسم الصنف أو الكود..."
               value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
+              onChange={(e) => { setSearchQuery(e.target.value); setVisibleStockCount(12); }}
               className="w-full h-9 pr-9 pl-3 bg-surface border border-border rounded-element text-xs"
             />
           </div>
         </div>
 
-        <div className="bg-surface border border-border rounded-card overflow-x-auto shadow-card">
+        <div className="space-y-3 md:hidden">
+          {loading ? (
+            <p className="rounded-card border border-border bg-surface p-8 text-center text-muted">جاري حساب الأرصدة...</p>
+          ) : filtered.length === 0 ? (
+            <p className="rounded-card border border-border bg-surface p-8 text-center text-muted">لا توجد أرصدة مخزنية في هذا العرض</p>
+          ) : filtered.slice(0, visibleStockCount).map((row) => {
+            const bagsInTons = row.unitCode === "BAG" && row.bagWeightKg
+              ? Number(((row.physicalQty * row.bagWeightKg) / 1000).toFixed(2))
+              : null;
+            return (
+              <article key={`${row.warehouseId}-${row.productId}`} className="rounded-card border border-border bg-surface p-4 shadow-card">
+                <div className="flex items-start justify-between gap-3">
+                  <div className="min-w-0 flex-1">
+                    <h2 className="break-words text-sm font-extrabold leading-snug">{row.productName}</h2>
+                    <p className="mt-0.5 break-all text-[10px] text-muted">{row.productCode}</p>
+                  </div>
+                  {row.isScrapYard && <span className="shrink-0 rounded bg-amber-50 px-2 py-1 text-[10px] font-bold text-amber-700">توالف</span>}
+                </div>
+                <p className={`mt-2 text-xs ${row.isScrapYard ? "font-bold text-amber-700" : "text-muted"}`}>{row.warehouseName}</p>
+                <div className="mt-3 grid grid-cols-3 gap-2 rounded-lg bg-[#f8fafc] p-3 text-center">
+                  <div className="min-w-0">
+                    <span className="block text-[10px] text-muted">فعلي</span>
+                    <strong className="mt-1 block break-words text-xs">{row.physicalQty} {formatUnitLabel(row.unitCode, row.unitName)}</strong>
+                    {bagsInTons !== null && <span className="block text-[9px] text-muted">{bagsInTons} طن</span>}
+                  </div>
+                  <div className="min-w-0 border-x border-border px-1">
+                    <span className="block text-[10px] text-muted">محجوز</span>
+                    <strong className="mt-1 block break-words text-xs text-blue-700">{row.reservedQty} {formatUnitLabel(row.unitCode, row.unitName)}</strong>
+                  </div>
+                  <div className="min-w-0">
+                    <span className="block text-[10px] text-muted">متاح</span>
+                    <strong className={`mt-1 block break-words text-xs ${row.minReorder > 0 && row.availableFreeQty <= row.minReorder ? "text-rose-700" : "text-emerald-700"}`}>
+                      {row.availableFreeQty} {formatUnitLabel(row.unitCode, row.unitName)}
+                    </strong>
+                  </div>
+                </div>
+                <div className="mt-3 flex items-center justify-between gap-2 border-t border-border pt-3 text-xs">
+                  <span className="text-muted">تقييم التكلفة</span>
+                  <strong>{formatCurrency(Math.max(0, row.physicalQty) * row.replacementCost)}</strong>
+                </div>
+              </article>
+            );
+          })}
+          {!loading && filtered.length > visibleStockCount && (
+            <Button
+              type="button"
+              variant="outline"
+              className="w-full"
+              onClick={() => setVisibleStockCount((count) => count + 12)}
+            >
+              عرض {Math.min(12, filtered.length - visibleStockCount)} صنف إضافي
+            </Button>
+          )}
+        </div>
+
+        <div className="hidden rounded-card border border-border bg-surface shadow-card md:block md:overflow-x-auto">
           <table className="w-full text-right text-xs">
             <thead className="bg-[#f8fafc] border-b border-border text-muted">
               <tr>
@@ -253,21 +430,27 @@ export default function InventoryPage() {
                       <span className={r.isScrapYard ? "text-amber-700 font-bold" : ""}>{r.warehouseName}</span>
                     </td>
                     <td className="p-3.5 text-center font-black text-foreground">
-                      {r.physicalQty} {r.unitName}
+                      {r.physicalQty} {formatUnitLabel(r.unitCode, r.unitName)}
+                      {r.unitCode === "TON" && (
+                        <span className="block text-[10px] text-muted">({tonsToKg(r.physicalQty)} كجم)</span>
+                      )}
+                      {r.unitCode === "KG" && (
+                        <span className="block text-[10px] text-muted">({kgToTons(r.physicalQty)} طن)</span>
+                      )}
                       {bagsInTons !== null && (
-                        <span className="block text-[10px] text-muted">({bagsInTons} طن)</span>
+                        <span className="block text-[10px] text-muted">({bagsInTons} طن / {tonsToKg(bagsInTons)} كجم)</span>
                       )}
                     </td>
                     <td className="p-3.5 text-center font-bold text-blue-600">
-                      {r.reservedQty > 0 ? `${r.reservedQty} ${r.unitName}` : "0"}
+                      {r.reservedQty > 0 ? `${r.reservedQty} ${formatUnitLabel(r.unitCode, r.unitName)}` : "0"}
                     </td>
                     <td className="p-3.5 text-center">
                       <span
                         className={`px-2.5 py-1 rounded-full font-black ${
-                          r.availableFreeQty <= r.minReorder ? "bg-rose-50 text-rose-700" : "bg-emerald-50 text-emerald-700"
+                          r.minReorder > 0 && r.availableFreeQty <= r.minReorder ? "bg-rose-50 text-rose-700" : "bg-emerald-50 text-emerald-700"
                         }`}
                       >
-                        {r.availableFreeQty} {r.unitName}
+                        {r.availableFreeQty} {formatUnitLabel(r.unitCode, r.unitName)}
                       </span>
                     </td>
                     <td className="p-3.5 text-left font-bold">
@@ -279,28 +462,206 @@ export default function InventoryPage() {
             </tbody>
           </table>
         </div>
+
+        {viewMode === "SIZES" && (
+          <div className="rounded-card border border-border bg-surface shadow-card overflow-x-auto">
+            <table className="w-full text-right text-xs">
+              <thead className="bg-[#f8fafc] border-b border-border text-muted">
+                <tr>
+                  <th className="p-3.5 font-extrabold">الصنف</th>
+                  <th className="p-3.5 font-extrabold">المقاس</th>
+                  <th className="p-3.5 font-extrabold text-center">إجمالي رصيد المقاس</th>
+                  <th className="p-3.5 font-extrabold">توزيع المخازن المسجل بالمقاس</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-border/70">
+                {sizeRows.filter((sr) => {
+                  const q = searchQuery.trim().toLowerCase();
+                  const matchesSearch = !q || sr.productName.toLowerCase().includes(q) || sr.productCode.toLowerCase().includes(q) || sr.sizeLabel.toLowerCase().includes(q);
+                  const matchesWh = selectedWh === "ALL" || sr.warehouseBreakdown.some((b) => b.warehouseId === selectedWh);
+                  return matchesSearch && matchesWh;
+                }).map((sr) => (
+                  <tr key={sr.sizeId} className="hover:bg-[#fafbfd]">
+                    <td className="p-3.5 font-bold">
+                      {sr.productName}
+                      <span className="block text-[10px] text-muted">{sr.productCode}</span>
+                    </td>
+                    <td className="p-3.5 font-extrabold text-brand-dark">{sr.sizeLabel}</td>
+                    <td className="p-3.5 text-center font-black">{sr.totalStockQty} {sr.unitLabel}</td>
+                    <td className="p-3.5">
+                      {sr.warehouseBreakdown.length === 0 ? (
+                        <span className="text-muted">غير موزّع بحركات مخزنية محددة المقاس بعد</span>
+                      ) : (
+                        <div className="flex flex-wrap gap-1.5">
+                          {sr.warehouseBreakdown.map((b) => (
+                            <span key={b.warehouseId} className="rounded-md border border-border bg-gray-50 px-2 py-0.5 font-bold">
+                              {b.warehouseName}: {b.qty} {sr.unitLabel}
+                            </span>
+                          ))}
+                        </div>
+                      )}
+                    </td>
+                  </tr>
+                ))}
+                {sizeRows.length === 0 && (
+                  <tr><td colSpan={4} className="p-8 text-center text-muted">لا توجد مقاسات مسجلة للأصناف بعد.</td></tr>
+                )}
+              </tbody>
+            </table>
+          </div>
+        )}
       </div>
 
+      {showWarehouseManager && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
+          <section role="dialog" aria-modal="true" aria-labelledby="warehouse-manager-title" className="flex max-h-[92vh] w-full max-w-3xl flex-col overflow-hidden rounded-xl bg-white shadow-xl">
+            <div className="flex items-center justify-between border-b p-4">
+              <div>
+                <h2 id="warehouse-manager-title" className="font-extrabold text-lg">إدارة المخازن والساحات</h2>
+                <p className="mt-1 text-xs text-muted">الإيقاف يؤرشف المخزن ويحفظ الحركات والسجلات السابقة.</p>
+              </div>
+              <button type="button" title="إغلاق" onClick={() => setShowWarehouseManager(false)} className="rounded p-1 hover:bg-gray-100"><X className="h-5 w-5" /></button>
+            </div>
+
+            <div className="overflow-y-auto p-4">
+              <form
+                className="mb-5 space-y-3 rounded-lg border border-border p-3"
+                onSubmit={async (event) => {
+                  event.preventDefault();
+                  setWarehouseBusy(true);
+                  setWarehouseError("");
+                  setWarehouseSuccess("");
+                  try {
+                    const res = await saveWarehouseAction({ ...warehouseForm, id: editingWarehouse?.id });
+                    if (!res.success) {
+                      setWarehouseError(res.message);
+                      return;
+                    }
+                    setEditingWarehouse(null);
+                    setWarehouseForm({ name_ar: "", address: "", is_scrap_yard: false });
+                    setWarehouseSuccess(res.message || "تم حفظ بيانات المخزن بنجاح.");
+                    setActionSuccess(res.message || "تم حفظ بيانات المخزن بنجاح.");
+                    await loadInventory();
+                  } catch (error: any) {
+                    setWarehouseError(error?.message || "تعذر حفظ المخزن");
+                  } finally {
+                    setWarehouseBusy(false);
+                  }
+                }}
+              >
+                <h3 className="font-bold">{editingWarehouse ? "تعديل بيانات المخزن" : "إضافة مخزن جديد"}</h3>
+                <div className="grid gap-3 sm:grid-cols-2">
+                  <label className="text-xs font-bold">اسم المخزن
+                    <input required minLength={2} maxLength={100} value={warehouseForm.name_ar} onChange={(event) => setWarehouseForm({ ...warehouseForm, name_ar: event.target.value })} className="mt-1 h-9 w-full rounded-lg border border-border px-3 font-normal" />
+                  </label>
+                </div>
+                <label className="block text-xs font-bold">العنوان
+                  <input maxLength={500} value={warehouseForm.address} onChange={(event) => setWarehouseForm({ ...warehouseForm, address: event.target.value })} className="mt-1 h-9 w-full rounded-lg border border-border px-3 font-normal" />
+                </label>
+                <label className="flex items-center gap-2 text-xs font-bold">
+                  <input type="checkbox" checked={warehouseForm.is_scrap_yard} onChange={(event) => setWarehouseForm({ ...warehouseForm, is_scrap_yard: event.target.checked })} />
+                  هذا المخزن ساحة توالف
+                </label>
+                {warehouseError && <p role="alert" className="text-xs font-bold text-red-600">{warehouseError}</p>}
+                {warehouseSuccess && <p role="status" className="text-xs font-bold text-emerald-700">{warehouseSuccess}</p>}
+                <div className="flex justify-end gap-2">
+                  {editingWarehouse && <Button type="button" variant="outline" onClick={() => { setEditingWarehouse(null); setWarehouseForm({ name_ar: "", address: "", is_scrap_yard: false }); }}>إلغاء التعديل</Button>}
+                  <Button type="submit" disabled={warehouseBusy}>
+                    {editingWarehouse ? <Pencil className="h-4 w-4" /> : <Plus className="h-4 w-4" />}
+                    <span>{warehouseBusy ? "جاري الحفظ..." : editingWarehouse ? "حفظ التعديلات" : "إضافة المخزن"}</span>
+                  </Button>
+                </div>
+              </form>
+
+              <div className="overflow-x-auto rounded-lg border border-border">
+                <table className="w-full text-right text-xs">
+                  <thead className="bg-gray-50 text-muted"><tr><th className="p-3">المخزن</th><th className="p-3">النوع</th><th className="p-3">الحالة</th><th className="p-3 text-center">إجراءات</th></tr></thead>
+                  <tbody className="divide-y divide-border">
+                    {allWarehouses.map((warehouse) => (
+                      <tr key={warehouse.id}>
+                        <td className="p-3 font-bold">{warehouse.name_ar}<span className="mt-1 block text-[10px] font-normal text-muted">{warehouse.code}</span></td>
+                        <td className="p-3">{warehouse.is_scrap_yard ? "ساحة توالف" : "مخزن"}</td>
+                        <td className="p-3"><span className={warehouse.is_active ? "font-bold text-emerald-700" : "font-bold text-gray-500"}>{warehouse.is_active ? "نشط" : "مؤرشف"}</span></td>
+                        <td className="p-3"><div className="flex justify-center gap-1">
+                          <button type="button" title="تعديل" onClick={() => { setEditingWarehouse(warehouse); setWarehouseForm({ name_ar: warehouse.name_ar, address: warehouse.address || "", is_scrap_yard: warehouse.is_scrap_yard }); setWarehouseError(""); }} className="rounded p-2 text-blue-700 hover:bg-blue-50"><Pencil className="h-4 w-4" /></button>
+                          <button
+                            type="button"
+                            title={warehouse.is_active ? "حذف / أرشفة" : "إعادة تفعيل"}
+                            disabled={warehouseBusy}
+                            onClick={async () => {
+                              const message = warehouse.is_active
+                                ? `سيتم حذف «${warehouse.name_ar}» من المخازن المستخدمة وأرشفته مع الاحتفاظ بسجلاته. يمكنك إعادة تفعيله لاحقًا. متابعة؟`
+                                : `إعادة تفعيل المخزن «${warehouse.name_ar}»؟`;
+                              if (!window.confirm(message)) return;
+                              setWarehouseBusy(true);
+                              setWarehouseError("");
+                              setWarehouseSuccess("");
+                              try {
+                                const res = await setWarehouseActiveAction(warehouse.id, !warehouse.is_active);
+                                if (!res.success) {
+                                  setWarehouseError(res.message);
+                                  return;
+                                }
+                                setWarehouseSuccess(res.message || "تم تحديث حالة المخزن بنجاح.");
+                                setActionSuccess(res.message || "تم تحديث حالة المخزن بنجاح.");
+                                await loadInventory();
+                              } catch (error: any) {
+                                setWarehouseError(error?.message || "تعذر تحديث حالة المخزن");
+                              } finally {
+                                setWarehouseBusy(false);
+                              }
+                            }}
+                            className={`rounded p-2 disabled:opacity-50 ${warehouse.is_active ? "text-red-700 hover:bg-red-50" : "text-emerald-700 hover:bg-emerald-50"}`}
+                          >
+                            {warehouse.is_active ? <Archive className="h-4 w-4" /> : <RotateCcw className="h-4 w-4" />}
+                          </button>
+                        </div></td>
+                      </tr>
+                    ))}
+                    {allWarehouses.length === 0 && <tr><td colSpan={4} className="p-6 text-center text-muted">لا توجد مخازن مسجلة</td></tr>}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          </section>
+        </div>
+      )}
+
       {/* Transfer Modal */}
-      {showTransfer && (
+      {showTransfer && (() => {
+        const trUnit = getProductUnitInfo(trProduct);
+        const trProductSizes = productSizes.filter((s) => s.product_id === trProduct);
+        return (
         <div className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4">
           <form
             onSubmit={async (e) => {
               e.preventDefault();
               setBusy(true);
+              setTransferError("");
+              setActionError("");
+              setActionSuccess("");
               try {
-                await transferStockAction({
-                  organization_id: ORG_ID,
+                const result = await transferStockAction({
+                  organization_id: organizationId,
                   source_warehouse_id: trSourceWh,
                   target_warehouse_id: trTargetWh,
                   product_id: trProduct,
+                  product_size_id: trSizeId || null,
                   quantity: trQty,
                   reason: trReason,
                 });
+                if (!result.success) {
+                  setTransferError(result.message);
+                  return;
+                }
                 setShowTransfer(false);
+                setTrQty(1);
+                setTrReason("");
+                setTrSizeId("");
+                setActionSuccess(result.message || `تم التحويل بنجاح: ${result.baseQuantity} ${trUnit.unitName}. الرصيد بعد التحويل: المصدر ${result.sourceBalanceAfter}، الوجهة ${result.targetBalanceAfter}.`);
                 await loadInventory();
               } catch (err: any) {
-                alert(err.message);
+                setTransferError(err instanceof Error ? err.message : "تعذر تنفيذ التحويل المخزني.");
               } finally {
                 setBusy(false);
               }
@@ -311,6 +672,7 @@ export default function InventoryPage() {
               <h3 className="font-extrabold text-base">تحويل كميات بين المخازن / عنبر التوالف</h3>
               <button type="button" onClick={() => setShowTransfer(false)}><X className="w-5 h-5" /></button>
             </div>
+            {transferError && <p role="alert" className="rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 font-bold text-rose-800">{transferError}</p>}
             <div>
               <label className="block font-bold mb-1">من مخزن</label>
               <select value={trSourceWh} onChange={(e) => setTrSourceWh(e.target.value)} className="w-full h-9 px-2 border rounded-lg font-bold">
@@ -325,13 +687,35 @@ export default function InventoryPage() {
             </div>
             <div>
               <label className="block font-bold mb-1">الصنف</label>
-              <select value={trProduct} onChange={(e) => setTrProduct(e.target.value)} className="w-full h-9 px-2 border rounded-lg font-bold">
+              <select value={trProduct} onChange={(e) => { setTrProduct(e.target.value); setTrSizeId(""); }} className="w-full h-9 px-2 border rounded-lg font-bold">
                 {products.map((p) => <option key={p.id} value={p.id}>{p.name_ar}</option>)}
               </select>
             </div>
+            {trProductSizes.length > 0 && (
+              <div>
+                <label className="block font-bold mb-1">المقاس (اختياري)</label>
+                <select value={trSizeId} onChange={(e) => setTrSizeId(e.target.value)} className="w-full h-9 px-2 border rounded-lg font-bold">
+                  <option value="">بدون تحديد مقاس</option>
+                  {trProductSizes.map((s) => <option key={s.id} value={s.id}>{s.size_label} (الرصيد: {Number(s.stock_qty || 0)})</option>)}
+                </select>
+              </div>
+            )}
             <div>
-              <label className="block font-bold mb-1">الكمية المحولة</label>
-              <input type="number" step="0.001" required value={trQty} onChange={(e) => setTrQty(Number(e.target.value))} className="w-full h-9 px-2 border rounded-lg font-bold" />
+              <label className="block font-bold mb-1">
+                الكمية المحولة ({trUnit.unitName}{trUnit.kgPerBaseUnit ? ` / كجم — المعامل ${trUnit.kgPerBaseUnit} كجم` : ""})
+              </label>
+              <div className={trUnit.kgPerBaseUnit ? "grid grid-cols-2 gap-2" : ""}>
+                <NumericInput step="0.001" required placeholder={`بالـ ${trUnit.unitName}`} value={trQty} onChange={(e) => setTrQty(Number(e.target.value))} className="w-full h-9 px-2 border rounded-lg font-bold" />
+                {trUnit.kgPerBaseUnit && (
+                  <NumericInput
+                    step="1"
+                    placeholder="بالكيلو (كجم)"
+                    value={Number((trQty * trUnit.kgPerBaseUnit).toFixed(2))}
+                    onChange={(e) => setTrQty(Number((Number(e.target.value) / trUnit.kgPerBaseUnit!).toFixed(3)))}
+                    className="w-full h-9 px-2 border rounded-lg font-bold text-brand-dark"
+                  />
+                )}
+              </div>
             </div>
             <div>
               <label className="block font-bold mb-1">السبب (مثال: تحويل شكائر رطبة للتوالف)</label>
@@ -343,28 +727,47 @@ export default function InventoryPage() {
             </div>
           </form>
         </div>
-      )}
+        );
+      })()}
 
       {/* Adjust Modal */}
-      {showAdjust && (
+      {showAdjust && (() => {
+        const adjUnit = getProductUnitInfo(adjProduct);
+        const adjProductSizes = productSizes.filter((s) => s.product_id === adjProduct);
+        return (
         <div className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4">
           <form
             onSubmit={async (e) => {
               e.preventDefault();
               setBusy(true);
+              setActionError("");
+              setActionSuccess("");
+              setAdjustFieldErrors({});
               try {
-                await createStockAdjustmentAction({
-                  organization_id: ORG_ID,
+                const result = await createStockAdjustmentAction({
+                  organization_id: organizationId,
                   warehouse_id: adjWh,
                   product_id: adjProduct,
+                  product_size_id: adjSizeId || null,
                   adjustment_type: adjType,
                   quantity: adjQty,
                   reason: adjReason,
                 });
+                if (!result.success) {
+                  setActionError(result.message);
+                  setAdjustFieldErrors(result.fieldErrors || {});
+                  return;
+                }
                 setShowAdjust(false);
+                setAdjQty(1);
+                setAdjReason("");
+                setAdjSizeId("");
+                setActionSuccess(result.message || `تمت التسوية بنجاح: ${result.baseQuantity} ${adjUnit.unitName}. الرصيد بعد التسوية: ${result.balanceAfter}.`);
                 await loadInventory();
-              } catch (err: any) {
-                alert(err.message);
+              } catch (err) {
+                setActionError(err instanceof Error && /[\u0600-\u06FF]/.test(err.message)
+                  ? err.message
+                  : "تعذر تنفيذ التسوية الجردية؛ لم يتم تأكيد حفظها.");
               } finally {
                 setBusy(false);
               }
@@ -375,34 +778,62 @@ export default function InventoryPage() {
               <h3 className="font-extrabold text-base">تسوية جردية (زيادة أو عجز)</h3>
               <button type="button" onClick={() => setShowAdjust(false)}><X className="w-5 h-5" /></button>
             </div>
+            {actionError && <p role="alert" className="rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 font-bold text-rose-800">{actionError}</p>}
             <div>
-              <label className="block font-bold mb-1">المخزن</label>
-              <select value={adjWh} onChange={(e) => setAdjWh(e.target.value)} className="w-full h-9 px-2 border rounded-lg font-bold">
+              <label htmlFor="adjust-stock-warehouse" className="block font-bold mb-1">المخزن</label>
+              <select id="adjust-stock-warehouse" value={adjWh} onChange={(e) => setAdjWh(e.target.value)} aria-invalid={!!adjustFieldErrors.warehouse_id} aria-describedby={adjustFieldErrors.warehouse_id ? "adjust-stock-warehouse-error" : undefined} className="w-full h-9 px-2 border rounded-lg font-bold">
                 {warehouses.map((w) => <option key={w.id} value={w.id}>{w.name_ar}</option>)}
               </select>
+              {adjustFieldErrors.warehouse_id && <p id="adjust-stock-warehouse-error" className="mt-1 text-rose-700">{adjustFieldErrors.warehouse_id}</p>}
             </div>
             <div>
-              <label className="block font-bold mb-1">الصنف</label>
-              <select value={adjProduct} onChange={(e) => setAdjProduct(e.target.value)} className="w-full h-9 px-2 border rounded-lg font-bold">
+              <label htmlFor="adjust-stock-product" className="block font-bold mb-1">الصنف</label>
+              <select id="adjust-stock-product" value={adjProduct} onChange={(e) => { setAdjProduct(e.target.value); setAdjSizeId(""); }} aria-invalid={!!adjustFieldErrors.product_id} aria-describedby={adjustFieldErrors.product_id ? "adjust-stock-product-error" : undefined} className="w-full h-9 px-2 border rounded-lg font-bold">
                 {products.map((p) => <option key={p.id} value={p.id}>{p.name_ar}</option>)}
               </select>
+              {adjustFieldErrors.product_id && <p id="adjust-stock-product-error" className="mt-1 text-rose-700">{adjustFieldErrors.product_id}</p>}
             </div>
+            {adjProductSizes.length > 0 && (
+              <div>
+                <label className="block font-bold mb-1">المقاس (اختياري)</label>
+                <select value={adjSizeId} onChange={(e) => setAdjSizeId(e.target.value)} className="w-full h-9 px-2 border rounded-lg font-bold">
+                  <option value="">بدون تحديد مقاس</option>
+                  {adjProductSizes.map((s) => <option key={s.id} value={s.id}>{s.size_label} (الرصيد: {Number(s.stock_qty || 0)})</option>)}
+                </select>
+              </div>
+            )}
             <div className="grid grid-cols-2 gap-2">
               <div>
-                <label className="block font-bold mb-1">النوع</label>
-                <select value={adjType} onChange={(e) => setAdjType(e.target.value as any)} className="w-full h-9 px-2 border rounded-lg font-bold">
+                <label htmlFor="adjust-stock-type" className="block font-bold mb-1">النوع</label>
+                <select id="adjust-stock-type" value={adjType} onChange={(e) => setAdjType(e.target.value as any)} aria-invalid={!!adjustFieldErrors.adjustment_type} aria-describedby={adjustFieldErrors.adjustment_type ? "adjust-stock-type-error" : undefined} className="w-full h-9 px-2 border rounded-lg font-bold">
                   <option value="ADD">إضافة رصيد (+)</option>
                   <option value="SUB">خصم عجز (-)</option>
                 </select>
+                {adjustFieldErrors.adjustment_type && <p id="adjust-stock-type-error" className="mt-1 text-rose-700">{adjustFieldErrors.adjustment_type}</p>}
               </div>
               <div>
-                <label className="block font-bold mb-1">الكمية</label>
-                <input type="number" step="0.001" required value={adjQty} onChange={(e) => setAdjQty(Number(e.target.value))} className="w-full h-9 px-2 border rounded-lg font-bold" />
+                <label htmlFor="adjust-stock-quantity" className="block font-bold mb-1">
+                  الكمية ({adjUnit.unitName})
+                </label>
+                <div className={adjUnit.kgPerBaseUnit ? "grid grid-cols-2 gap-1.5" : ""}>
+                  <NumericInput id="adjust-stock-quantity" step="0.001" required value={adjQty} onChange={(e) => setAdjQty(Number(e.target.value))} aria-invalid={!!adjustFieldErrors.quantity} aria-describedby={adjustFieldErrors.quantity ? "adjust-stock-quantity-error" : undefined} className="w-full h-9 px-2 border rounded-lg font-bold" />
+                  {adjUnit.kgPerBaseUnit && (
+                    <NumericInput
+                      step="1"
+                      placeholder="كجم"
+                      value={Number((adjQty * adjUnit.kgPerBaseUnit).toFixed(2))}
+                      onChange={(e) => setAdjQty(Number((Number(e.target.value) / adjUnit.kgPerBaseUnit!).toFixed(3)))}
+                      className="w-full h-9 px-2 border rounded-lg font-bold text-brand-dark"
+                    />
+                  )}
+                </div>
+                {adjustFieldErrors.quantity && <p id="adjust-stock-quantity-error" className="mt-1 text-rose-700">{adjustFieldErrors.quantity}</p>}
               </div>
             </div>
             <div>
-              <label className="block font-bold mb-1">السبب (إجباري)</label>
-              <input required value={adjReason} onChange={(e) => setAdjReason(e.target.value)} className="w-full h-9 px-2 border rounded-lg" />
+              <label htmlFor="adjust-stock-reason" className="block font-bold mb-1">السبب (اختياري)</label>
+              <input id="adjust-stock-reason" value={adjReason} onChange={(e) => setAdjReason(e.target.value)} aria-invalid={!!adjustFieldErrors.reason} aria-describedby={adjustFieldErrors.reason ? "adjust-stock-reason-error" : undefined} className="w-full h-9 px-2 border rounded-lg" />
+              {adjustFieldErrors.reason && <p id="adjust-stock-reason-error" className="mt-1 text-rose-700">{adjustFieldErrors.reason}</p>}
             </div>
             <div className="flex justify-end gap-2 pt-2">
               <Button type="button" variant="outline" onClick={() => setShowAdjust(false)}>إلغاء</Button>
@@ -410,7 +841,8 @@ export default function InventoryPage() {
             </div>
           </form>
         </div>
-      )}
+        );
+      })()}
     </AppShell>
   );
 }

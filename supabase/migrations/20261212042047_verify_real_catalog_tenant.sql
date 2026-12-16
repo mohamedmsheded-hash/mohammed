@@ -1,0 +1,1 @@
+-- Read-only tenant verification migration.

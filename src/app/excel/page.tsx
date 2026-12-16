@@ -19,32 +19,48 @@ import { AppShell } from "@/components/layout/app-shell";
 import { StatCard } from "@/components/ui/stat-card";
 import { Button } from "@/components/ui/button";
 import { StatusBadge } from "@/components/ui/status-badge";
-import { simulateProductsDryRunAction, getProductsTemplateBase64 } from "@/server/actions/excel";
+import {
+  simulateProductsDryRunAction,
+  simulateOpeningStockDryRunAction,
+  importProductsAction,
+  importOpeningStockAction,
+  getProductsTemplateBase64,
+  getOpeningStockTemplateBase64,
+  getCustomersTemplateBase64,
+} from "@/server/actions/excel";
 
 export default function ExcelCenterPage() {
   const [activeTab, setActiveTab] = useState<"IMPORT" | "TEMPLATES" | "HISTORY">("IMPORT");
-  const [targetEntity, setTargetEntity] = useState("PRODUCTS");
+  const [importType, setImportType] = useState<"PRODUCTS" | "OPENING_STOCK">("PRODUCTS");
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
   const [isProcessing, setIsProcessing] = useState(false);
   const [dryRunResult, setDryRunResult] = useState<any | null>(null);
   const [importCommitted, setImportCommitted] = useState(false);
+  const [banner, setBanner] = useState<{ type: "success" | "error"; message: string; details?: string[] } | null>(null);
 
   const handleFileUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
     if (e.target.files && e.target.files[0]) {
       const file = e.target.files[0];
+      if (file.size > 15 * 1024 * 1024) {
+        alert("الحد الأقصى لحجم الملف هو 15 ميجابايت");
+        e.target.value = "";
+        return;
+      }
       setSelectedFile(file);
       setDryRunResult(null);
       setImportCommitted(false);
+      setBanner(null);
     }
   };
 
   const handleRunDryRun = async () => {
     if (!selectedFile) {
-      alert("يرجى اختيار ملف Excel أو CSV أولاً");
+      setBanner({ type: "error", message: "يرجى اختيار ملف Excel أو CSV أولاً." });
       return;
     }
 
     setIsProcessing(true);
+    setBanner(null);
     try {
       const reader = new FileReader();
       reader.onload = async (evt) => {
@@ -55,48 +71,95 @@ export default function ExcelCenterPage() {
           const worksheet = wb.Sheets[firstSheetName];
           const rawRows = XLSX.utils.sheet_to_json(worksheet);
 
-          const result = await simulateProductsDryRunAction(rawRows);
+          const result = importType === "OPENING_STOCK"
+            ? await simulateOpeningStockDryRunAction(rawRows)
+            : await simulateProductsDryRunAction(rawRows);
           setDryRunResult(result);
         } catch (err: any) {
-          alert(`خطأ في قراءة ملف Excel: ${err.message}`);
+          setBanner({ type: "error", message: `خطأ في قراءة ملف Excel: ${err?.message || "تنسيق غير مدعوم"}` });
         } finally {
           setIsProcessing(false);
         }
       };
       reader.readAsBinaryString(selectedFile);
     } catch (err: any) {
-      alert(`خطأ: ${err.message}`);
+      setBanner({ type: "error", message: err?.message || "تعذر قراءة الملف." });
       setIsProcessing(false);
     }
   };
 
-  const handleCommitImport = () => {
+  const handleCommitImport = async () => {
     if (!dryRunResult || dryRunResult.validCount === 0) {
-      alert("لا توجد صفوف صالحة للترحيل");
+      setBanner({ type: "error", message: "لا توجد صفوف صالحة للترحيل." });
       return;
     }
 
-    if (
-      !confirm(
-        `تأكيد ترحيل (${dryRunResult.validCount}) صنف إلى قاعدة البيانات؟ الصفوف التي تحوي أخطاء سيتم تجاهلها.`
-      )
-    ) {
-      return;
+    setIsProcessing(true);
+    setBanner(null);
+    try {
+      if (importType === "OPENING_STOCK") {
+        const result = await importOpeningStockAction(dryRunResult.validRows);
+        if (!result.success) {
+          setBanner({ type: "error", message: result.message });
+          return;
+        }
+        setImportCommitted(true);
+        setBanner({
+          type: "success",
+          message: result.message || `تم ترحيل ${result.postedCount} رصيد افتتاحي بنجاح.`,
+          details: result.mappingErrors,
+        });
+      } else {
+        const result = await importProductsAction(dryRunResult.validRows);
+        if (!result.success) {
+          setBanner({ type: "error", message: result.message });
+          return;
+        }
+        setImportCommitted(true);
+        setBanner({
+          type: "success",
+          message: result.message || `تم استيراد ${result.importedCount} صنف بنجاح.`,
+          details: result.mappingErrors,
+        });
+      }
+    } catch (err: any) {
+      setBanner({ type: "error", message: err?.message || "فشل الاستيراد." });
+    } finally {
+      setIsProcessing(false);
     }
+  };
 
-    setImportCommitted(true);
-    alert(`تم ترحيل (${dryRunResult.validCount}) صنف إلى دليل المنتجات بنجاح!`);
+  const downloadBase64Xlsx = (base64: string, filename: string) => {
+    const link = document.createElement("a");
+    link.href = `data:application/vnd.openxmlformats-officedocument.spreadsheetml.sheet;base64,${base64}`;
+    link.download = filename;
+    link.click();
   };
 
   const handleDownloadTemplate = async () => {
     try {
       const base64 = await getProductsTemplateBase64();
-      const link = document.createElement("a");
-      link.href = `data:application/vnd.openxmlformats-officedocument.spreadsheetml.sheet;base64,${base64}`;
-      link.download = "قالب_استيراد_المنتجات_مخازن.xlsx";
-      link.click();
+      downloadBase64Xlsx(base64, "قالب_استيراد_المنتجات_مخازن.xlsx");
     } catch (err: any) {
-      alert(`فشل تحميل القالب: ${err.message}`);
+      setBanner({ type: "error", message: `فشل تحميل القالب: ${err?.message}` });
+    }
+  };
+
+  const handleDownloadOpeningTemplate = async () => {
+    try {
+      const base64 = await getOpeningStockTemplateBase64();
+      downloadBase64Xlsx(base64, "قالب_الارصدة_الافتتاحية.xlsx");
+    } catch (err: any) {
+      setBanner({ type: "error", message: `فشل تحميل القالب: ${err?.message}` });
+    }
+  };
+
+  const handleDownloadCustomersTemplate = async () => {
+    try {
+      const base64 = await getCustomersTemplateBase64();
+      downloadBase64Xlsx(base64, "قالب_العملاء.xlsx");
+    } catch (err: any) {
+      setBanner({ type: "error", message: `فشل تحميل القالب: ${err?.message}` });
     }
   };
 
@@ -130,6 +193,24 @@ export default function ExcelCenterPage() {
           مفيش أي بيانات بتنزل على السيستم مباشرة إلا بعد مطابقة الأعمدة، كشف التكرار، وعرض معاينة تجريبية للأصناف عشان تراجعها وتعتمدها بنفسك بدون أي أخطاء.
         </div>
       </div>
+
+      {banner && (
+        <div
+          role={banner.type === "error" ? "alert" : "status"}
+          className={`mb-6 rounded-card border p-4 text-xs font-bold ${
+            banner.type === "error"
+              ? "border-rose-200 bg-rose-50 text-rose-800"
+              : "border-emerald-200 bg-emerald-50 text-emerald-800"
+          }`}
+        >
+          <p>{banner.message}</p>
+          {banner.details && banner.details.length > 0 && (
+            <ul className="mt-2 list-disc pr-5 font-normal">
+              {banner.details.slice(0, 10).map((d, i) => <li key={i}>{d}</li>)}
+            </ul>
+          )}
+        </div>
+      )}
 
       {/* Tabs */}
       <div className="flex items-center gap-2 mb-6">
@@ -170,17 +251,20 @@ export default function ExcelCenterPage() {
                   البيانات المراد استيرادها
                 </label>
                 <select
-                  value={targetEntity}
-                  onChange={(e) => setTargetEntity(e.target.value)}
+                  value={importType}
+                  onChange={(e) => {
+                    setImportType(e.target.value as "PRODUCTS" | "OPENING_STOCK");
+                    setDryRunResult(null);
+                    setImportCommitted(false);
+                    setBanner(null);
+                  }}
                   className="w-full bg-[#f8fafc] border border-border rounded-element p-2.5 text-xs font-bold text-foreground outline-none focus:border-brand"
                 >
                   <option value="PRODUCTS">دليل المنتجات والأصناف والأسعار</option>
-                  <option value="CUSTOMERS">بيانات العملاء وأرصدة الائتمان</option>
-                  <option value="SUPPLIERS">دليل الموردين والمصانع</option>
                   <option value="OPENING_STOCK">الأرصدة الافتتاحية للمخازن</option>
                 </select>
                 <p className="text-[11px] text-muted mt-1.5 leading-relaxed">
-                  يدعم صيغ XLSX, XLS, وCSV مع قراءة العناوين باللغتين العربية والإنجليزية.
+                  يدعم صيغ XLSX, XLS, وCSV مع قراءة العناوين والوحدات باللغتين العربية والإنجليزية.
                 </p>
               </div>
 
@@ -205,13 +289,26 @@ export default function ExcelCenterPage() {
                     className="hidden"
                     id="excel-file-input"
                   />
-                  <label htmlFor="excel-file-input">
-                    <Button variant="secondary" size="sm" className="mt-3 cursor-pointer" asChild>
-                      <span>{selectedFile ? "تغيير الملف" : "اختيار ملف"}</span>
-                    </Button>
+                  <label
+                    htmlFor="excel-file-input"
+                    className="inline-flex items-center justify-center gap-2 rounded-element font-bold text-xs h-8 px-3 mt-3 cursor-pointer bg-slate-100 text-foreground hover:bg-slate-200 transition-all"
+                  >
+                    <span>{selectedFile ? "تغيير الملف" : "اختيار ملف"}</span>
                   </label>
                 </div>
               </div>
+            </div>
+
+            <div className="mt-4 rounded-xl border border-border bg-[#f8fafc] p-3 text-[11px] text-muted space-y-1">
+              <strong className="block text-foreground">دليل الأعمدة والوحدات المقبولة:</strong>
+              {importType === "PRODUCTS" ? (
+                <>
+                  <p>الأعمدة: <span className="font-semibold text-foreground">كود الصنف (code)</span> · <span className="font-semibold text-foreground">اسم الصنف (name_ar)</span> · <span className="font-semibold text-foreground">التصنيف (category)</span> · <span className="font-semibold text-foreground">وحدة الأساس (base_unit)</span> · <span className="font-semibold text-foreground">سعر البيع (price / sale_price)</span> · <span className="font-semibold text-foreground">التكلفة (cost)</span> · <span className="font-semibold text-foreground">حد الطلب (reorder)</span> · <span className="font-semibold text-foreground">الرصيد الافتتاحي (opening_balance)</span> · <span className="font-semibold text-foreground">المخزن (warehouse)</span> · <span className="font-semibold text-foreground">الباركود (barcode)</span></p>
+                  <p>الوحدات: <span className="font-semibold text-foreground">طن (TON)، شيكارة (BAG)، متر مكعب (M3)، كجم (KG)، ألف طوبة (THOUSAND_BRICKS)، عدد/قطعة (PIECE)، لتر (LITER)، متر (METER)</span></p>
+                </>
+              ) : (
+                <p>الأعمدة: <span className="font-semibold text-foreground">كود الصنف (code)</span> · <span className="font-semibold text-foreground">المخزن (warehouse)</span> · <span className="font-semibold text-foreground">الكمية الافتتاحية (opening_qty)</span> · <span className="font-semibold text-foreground">تكلفة الوحدة (unit_cost)</span> · <span className="font-semibold text-foreground">السبب (reason)</span></p>
+              )}
             </div>
 
             {selectedFile && !dryRunResult && (
@@ -279,6 +376,17 @@ export default function ExcelCenterPage() {
                 </div>
               </div>
 
+              {dryRunResult.warnings && dryRunResult.warnings.length > 0 && (
+                <div className="rounded-element border border-amber-300 bg-amber-50 p-3 text-xs font-bold text-amber-900 space-y-1">
+                  {dryRunResult.warnings.map((w: string, i: number) => (
+                    <p key={i} className="flex items-center gap-1.5">
+                      <AlertTriangle className="w-4 h-4 shrink-0" />
+                      <span>{w}</span>
+                    </p>
+                  ))}
+                </div>
+              )}
+
               {/* Errors Breakdown (if any) */}
               {dryRunResult.errors.length > 0 && (
                 <div className="border border-border rounded-element overflow-hidden">
@@ -323,23 +431,47 @@ export default function ExcelCenterPage() {
                     <table className="w-full text-right text-xs">
                       <thead className="bg-[#f8fafc] text-muted border-b border-border">
                         <tr>
-                          <th className="py-2 px-3 font-bold">كود الصنف</th>
-                          <th className="py-2 px-3 font-bold">الاسم بالعربية</th>
-                          <th className="py-2 px-3 font-bold">وحدة الأساس</th>
-                          <th className="py-2 px-3 font-bold">سعر البيع</th>
-                          <th className="py-2 px-3 font-bold">تكلفة الاستبدال</th>
+                          {importType === "OPENING_STOCK" ? (
+                            <>
+                              <th className="py-2 px-3 font-bold">كود الصنف</th>
+                              <th className="py-2 px-3 font-bold">المخزن</th>
+                              <th className="py-2 px-3 font-bold">الكمية الافتتاحية</th>
+                              <th className="py-2 px-3 font-bold">تكلفة الوحدة</th>
+                              <th className="py-2 px-3 font-bold">السبب</th>
+                            </>
+                          ) : (
+                            <>
+                              <th className="py-2 px-3 font-bold">كود الصنف</th>
+                              <th className="py-2 px-3 font-bold">الاسم بالعربية</th>
+                              <th className="py-2 px-3 font-bold">وحدة الأساس</th>
+                              <th className="py-2 px-3 font-bold">سعر البيع</th>
+                              <th className="py-2 px-3 font-bold">تكلفة الاستبدال</th>
+                              <th className="py-2 px-3 font-bold">رصيد افتتاحي</th>
+                            </>
+                          )}
                         </tr>
                       </thead>
                       <tbody className="divide-y divide-border">
-                        {dryRunResult.validRows.slice(0, 5).map((row: any, idx: number) => (
+                        {dryRunResult.validRows.slice(0, 8).map((row: any, idx: number) => (
                           <tr key={idx}>
-                            <td className="py-2 px-3 font-mono font-bold text-foreground">
-                              {row.code}
-                            </td>
-                            <td className="py-2 px-3 font-bold text-foreground">{row.name_ar}</td>
-                            <td className="py-2 px-3 text-muted">{row.base_unit}</td>
-                            <td className="py-2 px-3 font-bold text-brand">{row.current_sale_price} ج.م</td>
-                            <td className="py-2 px-3 text-muted">{row.replacement_cost} ج.م</td>
+                            {importType === "OPENING_STOCK" ? (
+                              <>
+                                <td className="py-2 px-3 font-mono font-bold text-foreground">{row.code}</td>
+                                <td className="py-2 px-3 font-bold text-foreground">{row.warehouse}</td>
+                                <td className="py-2 px-3 font-bold text-brand">{row.opening_qty}</td>
+                                <td className="py-2 px-3 text-muted">{row.unit_cost ?? "-"}</td>
+                                <td className="py-2 px-3 text-muted">{row.reason}</td>
+                              </>
+                            ) : (
+                              <>
+                                <td className="py-2 px-3 font-mono font-bold text-foreground">{row.code}</td>
+                                <td className="py-2 px-3 font-bold text-foreground">{row.name_ar}</td>
+                                <td className="py-2 px-3 text-muted">{row.base_unit}</td>
+                                <td className="py-2 px-3 font-bold text-brand">{row.current_sale_price} ج.م</td>
+                                <td className="py-2 px-3 text-muted">{row.replacement_cost} ج.م</td>
+                                <td className="py-2 px-3 text-muted">{row.opening_qty > 0 ? `${row.opening_qty} (${row.warehouse})` : "-"}</td>
+                              </>
+                            )}
                           </tr>
                         ))}
                       </tbody>
@@ -363,10 +495,10 @@ export default function ExcelCenterPage() {
                 <Button
                   variant="default"
                   onClick={handleCommitImport}
-                  disabled={importCommitted || dryRunResult.validCount === 0}
+                  disabled={isProcessing || importCommitted || dryRunResult.validCount === 0}
                 >
                   <FileCheck className="w-4 h-4" />
-                  <span>اعتماد وترحيل الصفوف السليمة ({dryRunResult.validCount})</span>
+                  <span>{isProcessing ? "جارٍ استيراد الأصناف..." : `اعتماد واستيراد الصفوف السليمة (${dryRunResult.validCount})`}</span>
                 </Button>
               </div>
             </div>
@@ -399,7 +531,7 @@ export default function ExcelCenterPage() {
             <p className="text-xs text-muted leading-relaxed">
               يشمل كود العميل، الاسم، رقم الهاتف، الحد الائتماني، فترة السماح، والرصيد الافتتاحي.
             </p>
-            <Button variant="secondary" size="sm" className="w-full">
+            <Button variant="secondary" size="sm" className="w-full" onClick={handleDownloadCustomersTemplate}>
               <Download className="w-3.5 h-3.5" />
               <span>تنزيل القالب (XLSX)</span>
             </Button>
@@ -413,7 +545,7 @@ export default function ExcelCenterPage() {
             <p className="text-xs text-muted leading-relaxed">
               تسجيل رصيد بداية المدة لكل مخزن مع تكلفة شراء الوحدة لحساب تكلفة المخزون بدقة من أول يوم.
             </p>
-            <Button variant="secondary" size="sm" className="w-full">
+            <Button variant="secondary" size="sm" className="w-full" onClick={handleDownloadOpeningTemplate}>
               <Download className="w-3.5 h-3.5" />
               <span>تنزيل القالب (XLSX)</span>
             </Button>

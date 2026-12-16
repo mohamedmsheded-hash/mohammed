@@ -25,6 +25,11 @@ const config: Config = {
           dark: "#c7631b",
           light: "#ff9b48",
         },
+        primary: {
+          DEFAULT: "#e97825",
+          hover: "#c7631b",
+          soft: "#fff1e7",
+        },
         nav: {
           DEFAULT: "#172334",
           muted: "#a9b5c5",

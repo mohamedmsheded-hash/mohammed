@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import {
@@ -20,10 +20,13 @@ import {
   Scale,
   Wrench,
   Layers,
+  Camera,
+  Barcode,
 } from "lucide-react";
 import { AppShell } from "@/components/layout/app-shell";
 import { Button } from "@/components/ui/button";
-import { formatCurrency } from "@/lib/utils";
+import { NumericInput } from "@/components/ui/numeric-input";
+import { formatCurrency, formatUnitLabel } from "@/lib/utils";
 import {
   createSalesInvoiceDraft,
   approveSalesInvoice,
@@ -31,26 +34,46 @@ import {
 } from "@/server/actions/sales";
 import { createReceiptVoucherAction } from "@/server/actions/finance";
 import { createClient } from "@/lib/supabase/client";
+import { useRealtimeRefresh } from "@/lib/supabase/realtime";
+import { BarcodeScanner } from "@/components/ui/barcode-scanner";
+import { calculateVatAmount, resolveEffectiveVatRate, resolveLineVatRate, type VatRateEntry } from "@/lib/sales-tax";
+import { quantityFitsUnitPrecision } from "@/lib/sales-quantity";
+import { hasSalesLineForTotals, isSalesFormComplete } from "@/lib/sales-form";
+import { kgToTons, resolveEffectiveBagWeightKg, tonsToKg } from "@/lib/weight-conversion";
+
+interface ProductSizeOption {
+  id: string;
+  product_id: string;
+  size_label: string;
+  diameter_mm: number | null;
+  bag_weight_kg: number | null;
+  stock_qty: number;
+}
 
 interface UnitOption {
   id: string;
   code: string;
   name_ar: string;
+  decimal_places: number;
 }
 
 interface ProductOption {
   id: string;
   code: string;
   name: string;
+  barcode: string | null;
   baseUnitId: string;
   baseUnitCode: string;
   baseUnitName: string;
   defaultPrice: number;
   wholesalePrice: number;
   vipPrice: number;
+  vatExempt: boolean;
+  vatRateOverride: number | null;
   steelDiameterMm: number | null;
   nominalWeightPerM: number | null;
   bagWeightKg: number | null;
+  brandBagWeightKg: number | null;
 }
 
 interface CustomerOption {
@@ -80,12 +103,16 @@ interface PaymentMethodOption {
 interface FormLineItem {
   key: string;
   productId: string;
+  productSizeId: string;
+  sizeLabel: string;
   enteredQty: number;
   enteredUnitId: string;
   enteredUnitCode: string;
   conversionFactor: number;
   barsCount: string;
+  weightTons: string;
   weightKg: string;
+  lineNotes: string;
   unitPrice: number;
   discount: number;
   isScrap: boolean;
@@ -94,24 +121,35 @@ interface FormLineItem {
   sourceReservationLineId?: string | null;
 }
 
-const ORG_ID = "a0000000-0000-0000-0000-000000000001";
-const BRANCH_ID = "b0000000-0000-0000-0000-000000000001";
-
 export default function NewSalesInvoicePage() {
   const router = useRouter();
-
+  const submissionRef = useRef(false);
+  const [approvalIdempotencyKey] = useState(() => globalThis.crypto.randomUUID());
+  const [organizationId, setOrganizationId] = useState("");
+  const [currentBranchId, setCurrentBranchId] = useState("");
   const [docMode, setDocMode] = useState<"INVOICE" | "RESERVATION">("INVOICE");
   const [availableProducts, setAvailableProducts] = useState<ProductOption[]>([]);
+  const [companyVatRates, setCompanyVatRates] = useState<VatRateEntry[]>([{ rate: 14, effective_from: "1900-01-01" }]);
   const [availableCustomers, setAvailableCustomers] = useState<CustomerOption[]>([]);
   const [availableWarehouses, setAvailableWarehouses] = useState<{ id: string; name: string; is_scrap_yard: boolean }[]>([]);
   const [unitsList, setUnitsList] = useState<UnitOption[]>([]);
   const [paymentMethods, setPaymentMethods] = useState<PaymentMethodOption[]>([]);
   const [cashboxes, setCashboxes] = useState<{ id: string; name_ar: string; type: string }[]>([]);
   const [customerReservations, setCustomerReservations] = useState<any[]>([]);
+  const [productSizes, setProductSizes] = useState<ProductSizeOption[]>([]);
+  const [staffList, setStaffList] = useState<Array<{ id: string; full_name: string; role_code: string; job_title?: string | null }>>([]);
+  const [contractorsList, setContractorsList] = useState<Array<{ id: string; name_ar: string; commission_type: "FIXED" | "PERCENT"; commission_value: number }>>([]);
+  const [deliveredById, setDeliveredById] = useState("");
+  const [loadedById, setLoadedById] = useState("");
+  const [carriedById, setCarriedById] = useState("");
+  const [contractorId, setContractorId] = useState("");
+  const [contractorCommissionOverride, setContractorCommissionOverride] = useState("");
 
   const [warehouseId, setWarehouseId] = useState("");
   const [selectedCustomerId, setSelectedCustomerId] = useState("");
   const [customerSearchTerm, setCustomerSearchTerm] = useState("");
+  const [barcodeScanLine, setBarcodeScanLine] = useState<string | null>(null);
+  const [quickBarcode, setQuickBarcode] = useState("");
   const [printCustomerMode, setPrintCustomerMode] = useState<"PARENT_ONLY" | "PARENT_AND_SUB">("PARENT_AND_SUB");
 
   const [docDate, setDocDate] = useState(() => new Date().toISOString().slice(0, 10));
@@ -128,21 +166,54 @@ export default function NewSalesInvoicePage() {
   const [sourceReservationId, setSourceReservationId] = useState<string | null>(null);
   const [notes, setNotes] = useState("");
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const [formError, setFormError] = useState("");
+  const [formSuccess, setFormSuccess] = useState("");
+  const [lastInvoice, setLastInvoice] = useState<{ id: string; number: string } | null>(null);
 
   const [lines, setLines] = useState<FormLineItem[]>([]);
+  const [availableStockByProduct, setAvailableStockByProduct] = useState<Record<string, number>>({});
+  const [realtimeVersion, setRealtimeVersion] = useState(0);
+
+  const getQuantityPrecisionError = (line: FormLineItem) => {
+    const unit = unitsList.find((candidate) => candidate.id === line.enteredUnitId);
+    if (!unit || quantityFitsUnitPrecision(line.enteredQty, unit.decimal_places)) return "";
+    return "الكمية يجب أن تكون عدداً صحيحاً لهذه الوحدة.";
+  };
+
+  useRealtimeRefresh(
+    ["warehouses", "customers", "products", "units", "payment_methods", "cashboxes", "stock_balances", "reservations", "reservation_lines"],
+    async () => setRealtimeVersion((version) => version + 1),
+    () => !isSubmitting && !uploadingProof
+  );
 
   useEffect(() => {
     const supabase = createClient();
 
     const loadOptions = async () => {
+      const {
+        data: { user },
+      } = await supabase.auth.getUser();
+
       const [
+        { data: profile },
+        { data: fallbackBranches },
         { data: warehouses },
         { data: customers },
         { data: products },
         { data: units },
         { data: methods },
         { data: boxes },
+        { data: orgData },
+        { data: stockBalances },
+        { data: activeReservations },
+        { data: sizesData },
+        { data: staffData },
+        { data: contractorsData },
       ] = await Promise.all([
+        user
+          ? supabase.from("profiles").select("organization_id,branch_id").eq("id", user.id).maybeSingle()
+          : Promise.resolve({ data: null }),
+        supabase.from("branches").select("id,organization_id").eq("is_active", true).order("name_ar").limit(1),
         supabase.from("warehouses").select("id,name_ar,is_scrap_yard").eq("is_active", true).order("name_ar"),
         supabase
           .from("customers")
@@ -151,14 +222,30 @@ export default function NewSalesInvoicePage() {
           .order("name_ar"),
         supabase
           .from("products")
-          .select("id,code,name_ar,base_unit_id,current_sale_price,wholesale_price,vip_price,steel_diameter_mm,nominal_weight_per_m,bag_weight_kg")
+          .select("id,code,barcode,name_ar,base_unit_id,current_sale_price,wholesale_price,vip_price,steel_diameter_mm,nominal_weight_per_m,bag_weight_kg,vat_exempt,vat_rate_override,brand:brands(default_bag_weight_kg)")
           .eq("is_active", true)
           .order("name_ar"),
-        supabase.from("units").select("id,code,name_ar").order("name_ar"),
+        supabase.from("units").select("id,code,name_ar,decimal_places").order("name_ar"),
         supabase.from("payment_methods").select("*").eq("is_active", true).order("sort_order"),
         supabase.from("cashboxes").select("id,name_ar,type").eq("is_active", true),
+        supabase.from("organizations").select("settings").single(),
+        supabase.from("stock_balances").select("warehouse_id,product_id,balance"),
+        supabase
+          .from("reservations")
+          .select("warehouse_id,status,reservation_lines(product_id,base_quantity,fulfilled_base_qty)")
+          .in("status", ["RESERVED", "PARTIAL_DELIVERY"]),
+        supabase.from("product_sizes").select("id,product_id,size_label,diameter_mm,bag_weight_kg,stock_qty").eq("is_active", true).order("sort_order"),
+        supabase.from("profiles").select("id,full_name,role_code,job_title").eq("is_active", true).order("full_name"),
+        supabase.from("contractors").select("id,name_ar,commission_type,commission_value").eq("is_active", true).order("name_ar"),
       ]);
+      setProductSizes((sizesData || []) as ProductSizeOption[]);
+      setStaffList((staffData || []) as any[]);
+      setContractorsList((contractorsData || []) as any[]);
 
+      const resolvedOrgId = profile?.organization_id || fallbackBranches?.[0]?.organization_id || "";
+      const resolvedBranchId = profile?.branch_id || fallbackBranches?.[0]?.id || "";
+      setOrganizationId(resolvedOrgId);
+      setCurrentBranchId(resolvedBranchId);
       const uList = (units || []) as UnitOption[];
       setUnitsList(uList);
       const unitMap = new Map(uList.map((u) => [u.id, u]));
@@ -168,6 +255,7 @@ export default function NewSalesInvoicePage() {
         return {
           id: p.id,
           code: p.code,
+          barcode: p.barcode || null,
           name: p.name_ar,
           baseUnitId: p.base_unit_id,
           baseUnitCode: u?.code || "UNIT",
@@ -175,9 +263,12 @@ export default function NewSalesInvoicePage() {
           defaultPrice: Number(p.current_sale_price || 0),
           wholesalePrice: Number(p.wholesale_price || p.current_sale_price || 0),
           vipPrice: Number(p.vip_price || p.current_sale_price || 0),
+          vatExempt: Boolean(p.vat_exempt),
+          vatRateOverride: p.vat_rate_override == null ? null : Number(p.vat_rate_override),
           steelDiameterMm: p.steel_diameter_mm ? Number(p.steel_diameter_mm) : null,
           nominalWeightPerM: p.nominal_weight_per_m ? Number(p.nominal_weight_per_m) : null,
           bagWeightKg: p.bag_weight_kg ? Number(p.bag_weight_kg) : null,
+          brandBagWeightKg: p.brand?.default_bag_weight_kg ? Number(p.brand.default_bag_weight_kg) : null,
         };
       });
 
@@ -197,37 +288,47 @@ export default function NewSalesInvoicePage() {
       setAvailableWarehouses((warehouses || []).map((w: any) => ({ id: w.id, name: w.name_ar, is_scrap_yard: Boolean(w.is_scrap_yard) })));
       setAvailableCustomers(custOptions);
       setAvailableProducts(productOptions);
+      const savedVatRates = Array.isArray(orgData?.settings?.vat_rates)
+        ? orgData.settings.vat_rates.filter((entry: any) => typeof entry?.effective_from === "string" && Number.isFinite(Number(entry.rate)))
+        : [];
+      setCompanyVatRates(savedVatRates.length > 0
+        ? savedVatRates.map((entry: any) => ({ rate: Number(entry.rate), effective_from: entry.effective_from }))
+        : [{ rate: 14, effective_from: "1900-01-01" }]);
       setPaymentMethods((methods || []) as PaymentMethodOption[]);
       setCashboxes(boxes || []);
 
-      if (warehouses?.[0]) setWarehouseId(warehouses[0].id);
-      if (custOptions[0]) setSelectedCustomerId(custOptions[0].id);
-      if (methods?.[0]) setSelectedPayMethodId(methods[0].id);
+      const physicalStock = new Map<string, number>();
+      (stockBalances || []).forEach((balance: any) => {
+        const key = `${balance.warehouse_id}::${balance.product_id}`;
+        physicalStock.set(key, (physicalStock.get(key) || 0) + Number(balance.balance || 0));
+      });
+      const reservedStock = new Map<string, number>();
+      (activeReservations || []).forEach((reservation: any) => {
+        (reservation.reservation_lines || []).forEach((line: any) => {
+          const key = `${reservation.warehouse_id}::${line.product_id}`;
+          const remaining = Math.max(0, Number(line.base_quantity || 0) - Number(line.fulfilled_base_qty || 0));
+          reservedStock.set(key, (reservedStock.get(key) || 0) + remaining);
+        });
+      });
+      const stockByKey = new Map<string, number>();
+      new Set([...physicalStock.keys(), ...reservedStock.keys()]).forEach((key) => {
+        stockByKey.set(key, Number(((physicalStock.get(key) || 0) - (reservedStock.get(key) || 0)).toFixed(3)));
+      });
+      setAvailableStockByProduct(Object.fromEntries(stockByKey));
 
-      if (productOptions[0]) {
-        const first = productOptions[0];
-        setLines([
-          {
-            key: `line-${Date.now()}`,
-            productId: first.id,
-            enteredQty: 1,
-            enteredUnitId: first.baseUnitId,
-            enteredUnitCode: first.baseUnitCode,
-            conversionFactor: 1,
-            barsCount: "",
-            weightKg: "",
-            unitPrice: first.defaultPrice,
-            discount: 0,
-            isScrap: false,
-            scrapReason: "",
-            customPriceOverride: false,
-          },
-        ]);
-      }
+      setWarehouseId((current) =>
+        current && warehouses?.some((warehouse) => warehouse.id === current) ? current : ""
+      );
+      setSelectedCustomerId((current) =>
+        current && custOptions.some((customer) => customer.id === current) ? current : ""
+      );
+      setSelectedPayMethodId((current) =>
+        current && methods?.some((method) => method.id === current) ? current : ""
+      );
     };
 
     void loadOptions();
-  }, []);
+  }, [realtimeVersion]);
 
   // Resolve chosen customer & parent billing customer
   const chosenCustomer = availableCustomers.find((c) => c.id === selectedCustomerId);
@@ -288,7 +389,7 @@ export default function NewSalesInvoicePage() {
       (rl: any) => Number(rl.base_quantity) > Number(rl.fulfilled_base_qty || 0)
     );
     if (pendingLines.length === 0) {
-      alert("تم صرف كامل كميات هذا الحجز مسبقاً.");
+      setFormError("تم صرف كامل كميات هذا الحجز مسبقاً.");
       return;
     }
 
@@ -301,12 +402,16 @@ export default function NewSalesInvoicePage() {
         return {
           key: `res-line-${idx}-${Date.now()}`,
           productId: rl.product_id,
+          productSizeId: rl.product_size_id || "",
+          sizeLabel: rl.size_label_snap || "",
           enteredQty: enteredRem,
           enteredUnitId: rl.entered_unit_id,
           enteredUnitCode: unitObj?.code || "TON",
           conversionFactor: factor,
           barsCount: rl.bars_count ? String(rl.bars_count) : "",
+          weightTons: rl.weight_kg ? String(kgToTons(Number(rl.weight_kg))) : "",
           weightKg: rl.weight_kg ? String(rl.weight_kg) : "",
+          lineNotes: rl.line_notes || "",
           unitPrice: Number(rl.unit_price_snap),
           discount: 0,
           isScrap: Boolean(rl.is_scrap),
@@ -319,21 +424,64 @@ export default function NewSalesInvoicePage() {
     setNotes((prev) => `${prev ? prev + " | " : ""}صرف من الحجز رقم ${res.reservation_number}`);
   };
 
+  const handleQuickBarcodeAdd = () => {
+    const code = quickBarcode.trim();
+    if (!code) return;
+    const product = availableProducts.find((item) => item.barcode === code || item.code === code);
+    if (!product) {
+      setFormError(`لم يتم العثور على صنف بالباركود أو الكود "${code}".`);
+      return;
+    }
+    setFormError("");
+    const emptyLine = lines.find((l) => !l.productId);
+    const targetKey = emptyLine ? emptyLine.key : `line-${Date.now()}-${Math.random()}`;
+    if (!emptyLine) {
+      setLines((prev) => [
+        ...prev,
+        {
+          key: targetKey,
+          productId: "",
+          productSizeId: "",
+          sizeLabel: "",
+          enteredQty: 1,
+          enteredUnitId: "",
+          enteredUnitCode: "",
+          conversionFactor: 1,
+          barsCount: "",
+          weightTons: "",
+          weightKg: "",
+          lineNotes: "",
+          unitPrice: 0,
+          discount: 0,
+          isScrap: false,
+          scrapReason: "",
+          customPriceOverride: false,
+        },
+      ]);
+    }
+    setTimeout(() => {
+      updateLineField(targetKey, { productId: product.id, enteredQty: 1 });
+    }, 0);
+    setQuickBarcode("");
+  };
+
   const handleAddLine = () => {
-    const first = availableProducts[0];
-    if (!first) return;
     setLines((prev) => [
       ...prev,
       {
         key: `line-${Date.now()}-${Math.random()}`,
-        productId: first.id,
-        enteredQty: 1,
-        enteredUnitId: first.baseUnitId,
-        enteredUnitCode: first.baseUnitCode,
+        productId: "",
+        productSizeId: "",
+        sizeLabel: "",
+        enteredQty: 0,
+        enteredUnitId: "",
+        enteredUnitCode: "",
         conversionFactor: 1,
         barsCount: "",
+        weightTons: "",
         weightKg: "",
-        unitPrice: first.defaultPrice,
+        lineNotes: "",
+        unitPrice: 0,
         discount: 0,
         isScrap: false,
         scrapReason: "",
@@ -355,16 +503,34 @@ export default function NewSalesInvoicePage() {
         const prod = availableProducts.find((p) => p.id === next.productId);
         if (!prod) return next;
 
+        const sizesForProd = productSizes.filter((s) => s.product_id === prod.id);
+
         if (patch.productId) {
+          const defaultSize = sizesForProd[0];
+          next.productSizeId = defaultSize?.id || "";
+          next.sizeLabel = defaultSize?.size_label || "";
           next.enteredUnitId = prod.baseUnitId;
           next.enteredUnitCode = prod.baseUnitCode;
           next.conversionFactor = 1;
           next.barsCount = "";
+          next.weightTons = "";
           next.weightKg = "";
           if (!next.customPriceOverride) {
             next.unitPrice = computePriceForUnit(prod, prod.baseUnitCode);
           }
         }
+
+        if (patch.productSizeId !== undefined && !patch.productId) {
+          const chosenSz = sizesForProd.find((s) => s.id === patch.productSizeId);
+          next.sizeLabel = chosenSz?.size_label || "";
+        }
+
+        const chosenSz = sizesForProd.find((s) => s.id === next.productSizeId);
+        const effBagWeightKg = resolveEffectiveBagWeightKg({
+          sizeBagWeightKg: chosenSz?.bag_weight_kg,
+          productBagWeightKg: prod.bagWeightKg,
+          brandDefaultBagWeightKg: prod.brandBagWeightKg,
+        });
 
         if (patch.enteredUnitId && !patch.productId) {
           const u = unitsList.find((x) => x.id === patch.enteredUnitId);
@@ -377,32 +543,72 @@ export default function NewSalesInvoicePage() {
           }
         }
 
-        // Steel dual calculation helper: when bars count is edited, auto-estimate weight if diameter is set
-        if (patch.barsCount !== undefined && prod.steelDiameterMm) {
+        // Bidirectional tons <-> kg sync when quantity changes directly
+        if (patch.enteredQty !== undefined && patch.weightKg === undefined && patch.weightTons === undefined) {
+          const q = Number(patch.enteredQty || 0);
+          if (q > 0) {
+            if (next.enteredUnitCode === "TON") {
+              next.weightTons = String(q);
+              next.weightKg = String(tonsToKg(q));
+            } else if (next.enteredUnitCode === "KG") {
+              next.weightKg = String(q);
+              next.weightTons = String(kgToTons(q));
+            } else if (next.enteredUnitCode === "BAG" && effBagWeightKg) {
+              const totalKg = Number((q * effBagWeightKg).toFixed(3));
+              next.weightKg = String(totalKg);
+              next.weightTons = String(kgToTons(totalKg));
+            }
+          } else {
+            next.weightKg = "";
+            next.weightTons = "";
+          }
+        }
+
+        const activeDiameterMm = chosenSz?.diameter_mm || prod.steelDiameterMm;
+        if (patch.barsCount !== undefined && activeDiameterMm) {
           const bars = parseInt(patch.barsCount || "0", 10);
           if (bars > 0) {
             const weightPerBarKg = prod.nominalWeightPerM
               ? prod.nominalWeightPerM * 12
-              : 0.006165 * prod.steelDiameterMm * prod.steelDiameterMm * 12;
-            const totalKg = Number((bars * weightPerBarKg).toFixed(2));
+              : 0.006165 * activeDiameterMm * activeDiameterMm * 12;
+            const totalKg = Number((bars * weightPerBarKg).toFixed(3));
             next.weightKg = String(totalKg);
+            next.weightTons = String(kgToTons(totalKg));
             if (next.enteredUnitCode === "TON") {
-              next.enteredQty = Number((totalKg / 1000).toFixed(3));
+              next.enteredQty = kgToTons(totalKg);
             } else if (next.enteredUnitCode === "KG") {
               next.enteredQty = totalKg;
             }
           }
         }
 
-        // When weight_kg is explicitly typed, sync enteredQty if TON/KG/BAG
+        if (patch.weightTons !== undefined) {
+          const wTons = parseFloat(patch.weightTons || "0");
+          if (wTons > 0) {
+            const totalKg = tonsToKg(wTons);
+            next.weightKg = String(totalKg);
+            if (next.enteredUnitCode === "TON") next.enteredQty = Number(wTons.toFixed(3));
+            else if (next.enteredUnitCode === "KG") next.enteredQty = totalKg;
+            else if (next.enteredUnitCode === "BAG" && effBagWeightKg) {
+              next.enteredQty = Number((totalKg / effBagWeightKg).toFixed(2));
+            }
+          } else {
+            next.weightKg = "";
+          }
+        }
+
         if (patch.weightKg !== undefined) {
           const wKg = parseFloat(patch.weightKg || "0");
           if (wKg > 0) {
-            if (next.enteredUnitCode === "TON") next.enteredQty = Number((wKg / 1000).toFixed(3));
+            const totalTons = kgToTons(wKg);
+            next.weightTons = String(totalTons);
+            if (next.enteredUnitCode === "TON") next.enteredQty = totalTons;
             else if (next.enteredUnitCode === "KG") next.enteredQty = wKg;
-            else if (next.enteredUnitCode === "BAG" && prod.bagWeightKg) {
-              next.enteredQty = Number((wKg / prod.bagWeightKg).toFixed(2));
+            else if (next.enteredUnitCode === "BAG" && effBagWeightKg) {
+              next.enteredQty = Number((wKg / effBagWeightKg).toFixed(2));
             }
+          } else {
+            next.weightTons = "";
           }
         }
 
@@ -411,17 +617,76 @@ export default function NewSalesInvoicePage() {
     );
   };
 
+  const getAvailableStock = (line: FormLineItem) => {
+    if (isDirectDropship) return Number.MAX_SAFE_INTEGER;
+    if (!warehouseId || !line.productId) return 0;
+    return availableStockByProduct[`${warehouseId}::${line.productId}`] ?? 0;
+  };
+
+  const getStockWarning = (line: FormLineItem) => {
+    if (!line.productId || !warehouseId || !Number.isFinite(line.enteredQty) || line.enteredQty <= 0) return "";
+    const availableStock = getAvailableStock(line);
+    if (availableStock === Number.MAX_SAFE_INTEGER) return "";
+    const requiredBaseQuantity = line.enteredQty * (line.conversionFactor || 1);
+    if (requiredBaseQuantity <= availableStock) return "";
+    const enteredUnitAvailable = availableStock / (line.conversionFactor || 1);
+    return `المتاح في المخزن المختار ${enteredUnitAvailable.toFixed(3)} ${formatUnitLabel(line.enteredUnitCode)}. الكمية المطلوبة تتجاوز الرصيد.`;
+  };
+
+  const quantityPrecisionValid = lines.every((line) => !getQuantityPrecisionError(line));
+  const salesFormComplete = isSalesFormComplete({
+    customerId: selectedCustomerId,
+    warehouseId,
+    paymentType,
+    paymentMethodId: selectedPayMethodId,
+    lines: lines.map((line) => ({
+      productId: line.productId,
+      quantity: line.enteredQty,
+      unitPrice: line.unitPrice,
+      availableQuantity: getAvailableStock(line),
+    })),
+    quantityPrecisionValid,
+  });
+
   const subtotal = lines.reduce(
     (sum, l) => sum + Math.max(0, l.enteredQty * l.unitPrice - (l.discount || 0)),
     0
   );
-  const totalAmount = Math.max(0, subtotal - invoiceDiscount + freightCharge);
-  const remainingBalance = Math.max(0, totalAmount - paidAmount);
+  const hasRealLineForTotals = hasSalesLineForTotals(lines.map((line) => ({
+    productId: line.productId,
+    quantity: line.enteredQty,
+  })));
+  const taxableAmount = Math.max(0, subtotal - invoiceDiscount);
+  const companyVatRate = resolveEffectiveVatRate({ vat_rates: companyVatRates }, docDate);
+  const invoiceDiscountForTax = Math.min(Math.max(0, invoiceDiscount), Math.max(0, subtotal));
+  const vatAmount = docMode === "INVOICE"
+    ? Number(lines.reduce((sum, line) => {
+      const lineAmount = Math.max(0, line.enteredQty * line.unitPrice - (line.discount || 0));
+      const discountShare = subtotal > 0 ? invoiceDiscountForTax * lineAmount / subtotal : 0;
+      const product = availableProducts.find((item) => item.id === line.productId);
+      const vatRate = resolveLineVatRate({
+        vat_exempt: product?.vatExempt,
+        vat_rate_override: product?.vatRateOverride,
+      }, companyVatRate);
+      return sum + calculateVatAmount(Math.max(0, lineAmount - discountShare), vatRate);
+    }, 0).toFixed(2))
+    : 0;
+  const totalAmount = Math.max(0, taxableAmount + freightCharge + vatAmount);
+  const cappedPaidAmount = Math.min(Math.max(0, paidAmount), totalAmount);
+  const remainingBalance = Math.max(0, totalAmount - cappedPaidAmount);
 
   useEffect(() => {
-    if (paymentType === "CASH") setPaidAmount(totalAmount);
-    else if (paymentType === "CREDIT") setPaidAmount(0);
-  }, [paymentType, totalAmount]);
+    if (docMode === "INVOICE") {
+      if (paymentType === "CASH") setPaidAmount(totalAmount);
+      else if (paymentType === "CREDIT") setPaidAmount(0);
+    } else if (paymentType === "CREDIT") {
+      setPaidAmount(0);
+    }
+  }, [docMode, paymentType, totalAmount]);
+
+  useEffect(() => {
+    setPaidAmount((current) => Math.min(Math.max(0, current), totalAmount));
+  }, [totalAmount]);
 
   const activePayMethod = paymentMethods.find((m) => m.id === selectedPayMethodId);
 
@@ -440,23 +705,86 @@ export default function NewSalesInvoicePage() {
     }
   };
 
+  const rejectSubmission = (message: string) => {
+    submissionRef.current = false;
+    setIsSubmitting(false);
+    setFormError(message);
+  };
+
   const handleSubmit = async (approveImmediately: boolean) => {
+    if (submissionRef.current) return;
+
+    submissionRef.current = true;
+    setIsSubmitting(true);
+    setFormError("");
+    setFormSuccess("");
+    setLastInvoice(null);
     if (!selectedCustomerId) {
-      alert("يرجى اختيار العميل أولاً");
+      rejectSubmission("يرجى اختيار العميل قبل حفظ الفاتورة.");
+      return;
+    }
+    if (lines.length === 0) {
+      rejectSubmission("يجب إضافة صنف واحد على الأقل للفاتورة.");
+      return;
+    }
+    const invalidLine = lines.find((line) => !Number.isFinite(line.enteredQty) || line.enteredQty <= 0);
+    if (invalidLine) {
+      rejectSubmission("الكمية يجب أن تكون أكبر من الصفر لكل بند في الفاتورة.");
+      return;
+    }
+    const invalidPrecisionLine = lines.find((line) => {
+      const unit = unitsList.find((candidate) => candidate.id === line.enteredUnitId);
+      return unit && !quantityFitsUnitPrecision(line.enteredQty, unit.decimal_places);
+    });
+    if (invalidPrecisionLine) {
+      rejectSubmission("الكمية يجب أن تكون عدداً صحيحاً لهذه الوحدة.");
+      return;
+    }
+    const missingProductLine = lines.find((line) => !line.productId);
+    if (missingProductLine) {
+      rejectSubmission("يرجى اختيار الصنف لكل بند قبل الحفظ.");
+      return;
+    }
+    const stockExceededLine = lines.find((line) => Boolean(getStockWarning(line)));
+    if (stockExceededLine) {
+      rejectSubmission(getStockWarning(stockExceededLine));
+      return;
+    }
+
+    const creditCustomer = parentCustomer || chosenCustomer;
+    if (creditCustomer && remainingBalance > 0) {
+      const availableCredit = Math.max(0, creditCustomer.creditLimit - creditCustomer.currentBalance);
+      if (creditCustomer.creditLimit > 0 && remainingBalance > availableCredit) {
+        rejectSubmission(`رصيد العميل سيتجاوز حد الائتمان. الرصيد المتاح: ${formatCurrency(availableCredit)} والمطلوب آجلاً: ${formatCurrency(remainingBalance)}.`);
+        return;
+      }
+      const subCreditLimit = Number(chosenCustomer?.subCreditLimit || 0);
+      if (subCreditLimit > 0 && remainingBalance > subCreditLimit) {
+        rejectSubmission(`المبلغ الآجل يتجاوز الحد المسموح للعميل الفرعي (${formatCurrency(subCreditLimit)}).`);
+        return;
+      }
+    }
+    if (paymentType !== "CREDIT" && cappedPaidAmount > 0 && !selectedPayMethodId) {
+      rejectSubmission("يرجى اختيار «طريقة الدفع المستلمة» قبل حفظ أو اعتماد الفاتورة.");
+      const el = document.getElementById("sales-payment-method-select");
+      el?.scrollIntoView({ behavior: "smooth", block: "center" });
+      el?.focus();
       return;
     }
     if (activePayMethod?.requires_proof_image && paidAmount > 0 && !proofFile) {
       if (!confirm("طريقة الدفع المختارة يُفضّل معها إرفاق صورة إيصال/تحويل. هل تريد المتابعة بدون صورة؟")) {
+        rejectSubmission("تم إلغاء الاعتماد لأن صورة إثبات التحويل لم تُرفق.");
         return;
       }
     }
 
-    setIsSubmitting(true);
     try {
       const proofPath = await uploadProofImageIfPresent();
 
       const payloadLines = lines.map((l) => ({
         product_id: l.productId,
+        product_size_id: l.productSizeId || null,
+        size_label_snap: l.sizeLabel || null,
         entered_quantity: Number(l.enteredQty),
         entered_unit_id: l.enteredUnitId,
         conversion_factor: l.conversionFactor || 1,
@@ -467,14 +795,15 @@ export default function NewSalesInvoicePage() {
         weight_kg: l.weightKg ? parseFloat(l.weightKg) : null,
         is_scrap: l.isScrap,
         scrap_reason: l.scrapReason || null,
+        line_notes: l.lineNotes || null,
         custom_price_override: l.customPriceOverride,
         source_reservation_line_id: l.sourceReservationLineId || null,
       }));
 
       if (docMode === "RESERVATION") {
         const res = await createReservationAction({
-          organization_id: ORG_ID,
-          branch_id: BRANCH_ID,
+          organization_id: organizationId || undefined,
+          branch_id: currentBranchId || undefined,
           warehouse_id: warehouseId,
           customer_id: parentCustomer?.id || selectedCustomerId,
           sub_customer_id: chosenCustomer?.parentId ? chosenCustomer.id : null,
@@ -486,19 +815,23 @@ export default function NewSalesInvoicePage() {
           notes,
           lines: payloadLines,
         });
+        if (!res.success || !res.reservation) {
+          setFormError(res.message || "تعذر تسجيل الحجز.");
+          return;
+        }
 
         // Issue separate payment receipt if deposit paid
-        if (paidAmount > 0 && res.reservation) {
+        if (cappedPaidAmount > 0 && res.reservation) {
           const cashboxId = activePayMethod?.cashbox_id || cashboxes[0]?.id;
           if (cashboxId) {
-            await createReceiptVoucherAction({
-              organization_id: ORG_ID,
+            const recRes = await createReceiptVoucherAction({
+              organization_id: organizationId || undefined,
               cashbox_id: cashboxId,
               customer_id: parentCustomer?.id || selectedCustomerId,
               reservation_id: res.reservation.id,
               payment_method_id: activePayMethod?.id || null,
               receipt_date: docDate,
-              amount: paidAmount,
+              amount: cappedPaidAmount,
               payment_method: activePayMethod?.code || "CASH",
               proof_image_url: proofPath,
               requires_verification: Boolean(activePayMethod?.requires_verification),
@@ -506,18 +839,21 @@ export default function NewSalesInvoicePage() {
               previously_paid_snapshot: 0,
               notes: `عربون/دفعة حجز رقم ${res.reservation.reservation_number}`,
             });
+            if (!recRes.success) {
+              setFormError(`تم تسجيل الحجز ${res.reservation.reservation_number}، لكن تعذر تسجيل سند العربون: ${recRes.message}`);
+              return;
+            }
           }
         }
 
-        alert(`تم تسجيل الحجز رقم ${res.reservation.reservation_number} بنجاح (لم يُخصم من المخزون الفعلي لحين التحويل لفاتورة بيع)`);
-        router.push(`/reservations/${res.reservation.id}`);
+        setFormSuccess(`تم تسجيل الحجز رقم ${res.reservation.reservation_number} بنجاح (لم يُخصم من المخزون الفعلي لحين التحويل لفاتورة بيع).`);
         return;
       }
 
       // INVOICE MODE
       const res = await createSalesInvoiceDraft({
-        organization_id: ORG_ID,
-        branch_id: BRANCH_ID,
+        organization_id: organizationId || undefined,
+        branch_id: currentBranchId || undefined,
         warehouse_id: warehouseId,
         customer_id: parentCustomer?.id || selectedCustomerId,
         sub_customer_id: chosenCustomer?.parentId ? chosenCustomer.id : null,
@@ -528,28 +864,42 @@ export default function NewSalesInvoicePage() {
         invoice_date: docDate,
         payment_type: paymentType,
         discount_amount: invoiceDiscount,
-        paid_amount: activePayMethod?.requires_verification ? 0 : paidAmount,
+        paid_amount: activePayMethod?.requires_verification ? 0 : cappedPaidAmount,
         freight_charge: freightCharge,
+        delivered_by_id: deliveredById || null,
+        loaded_by_id: loadedById || null,
+        carried_by_id: carriedById || null,
+        contractor_id: contractorId || null,
+        contractor_commission_amount: contractorCommissionOverride ? Number(contractorCommissionOverride) : null,
         notes,
         lines: payloadLines,
       });
-
-      if (approveImmediately) {
-        await approveSalesInvoice(res.invoiceId);
+      if (!res.success) {
+        setFormError(res.message);
+        return;
       }
 
-      // If paid via transfer requiring proof/verification, create pending receipt linked to this invoice
-      if (paidAmount > 0 && activePayMethod?.requires_verification) {
+      if (approveImmediately) {
+        const approveRes = await approveSalesInvoice(res.invoiceId, approvalIdempotencyKey);
+        if (!approveRes.success) {
+          setLastInvoice({ id: res.invoiceId, number: res.invoiceNumber });
+          setFormError(`تم حفظ الفاتورة ${res.invoiceNumber} كمسودة، لكن تعذر اعتمادها: ${approveRes.error}`);
+          return;
+        }
+      }
+
+        // If paid via transfer requiring proof/verification, create pending receipt linked to this invoice
+      if (cappedPaidAmount > 0 && activePayMethod?.requires_verification) {
         const cashboxId = activePayMethod.cashbox_id || cashboxes[0]?.id;
         if (cashboxId) {
-          await createReceiptVoucherAction({
-            organization_id: ORG_ID,
+          const recRes = await createReceiptVoucherAction({
+            organization_id: organizationId || undefined,
             cashbox_id: cashboxId,
             customer_id: parentCustomer?.id || selectedCustomerId,
             sales_invoice_id: res.invoiceId,
             payment_method_id: activePayMethod.id,
             receipt_date: docDate,
-            amount: paidAmount,
+            amount: cappedPaidAmount,
             payment_method: activePayMethod.code,
             proof_image_url: proofPath,
             requires_verification: true,
@@ -557,18 +907,26 @@ export default function NewSalesInvoicePage() {
             previously_paid_snapshot: 0,
             notes: `تحويل ${activePayMethod.name_ar} لفاتورة رقم ${res.invoiceNumber} (بانتظار مراجعة المحاسب)`,
           });
+          if (!recRes.success) {
+            setFormError(`تم حفظ الفاتورة ${res.invoiceNumber}، لكن تعذر إنشاء إيصال التحويل المعلق: ${recRes.message}`);
+            return;
+          }
         }
       }
 
-      alert(
+      setLastInvoice({ id: res.invoiceId, number: res.invoiceNumber });
+      setFormSuccess(
         approveImmediately
-          ? `تم إصدار واعتماد الفاتورة ${res.invoiceNumber} وخصم المخزون بنجاح!`
+          ? `تم إصدار واعتماد الفاتورة ${res.invoiceNumber} وخصم المخزون بنجاح.`
           : `تم حفظ الفاتورة كمسودة (${res.invoiceNumber}).`
       );
-      router.push(`/sales/${res.invoiceId}`);
+      if (approveImmediately) {
+        router.push(`/sales/${res.invoiceId}`);
+      }
     } catch (error: any) {
-      alert(`حدث خطأ: ${error?.message || "تعذر إتمام العملية"}`);
+      setFormError(error?.message ? String(error.message).replace(/^حدث خطأ:\s*/, "") : "تعذر إتمام العملية. حاول مرة أخرى.");
     } finally {
+      submissionRef.current = false;
       setIsSubmitting(false);
     }
   };
@@ -585,14 +943,19 @@ export default function NewSalesInvoicePage() {
 
   // Allowed units per product type
   const getAllowedUnitsForProduct = (prod?: ProductOption) => {
-    if (!prod) return unitsList;
+    const fallback = prod?.baseUnitId
+      ? [{ id: prod.baseUnitId, code: prod.baseUnitCode || "UNIT", name_ar: prod.baseUnitName || "وحدة" }]
+      : [];
+    if (!prod) return fallback;
     if (prod.steelDiameterMm) {
-      return unitsList.filter((u) => ["TON", "KG"].includes(u.code));
+      const filtered = unitsList.filter((u) => ["TON", "KG"].includes(u.code.toUpperCase()));
+      return filtered.length > 0 ? filtered : unitsList.length > 0 ? unitsList : fallback;
     }
     if (prod.bagWeightKg) {
-      return unitsList.filter((u) => ["BAG", "TON", "KG"].includes(u.code));
+      const filtered = unitsList.filter((u) => ["BAG", "TON", "KG"].includes(u.code.toUpperCase()));
+      return filtered.length > 0 ? filtered : unitsList.length > 0 ? unitsList : fallback;
     }
-    return unitsList;
+    return unitsList.length > 0 ? unitsList : fallback;
   };
 
   return (
@@ -621,7 +984,11 @@ export default function NewSalesInvoicePage() {
             </button>
             <button
               type="button"
-              onClick={() => setDocMode("RESERVATION")}
+              onClick={() => {
+                setDocMode("RESERVATION");
+                setPaymentType("CREDIT");
+                setPaidAmount(0);
+              }}
               className={`px-4 py-2 rounded-lg text-xs font-extrabold transition-all flex items-center gap-2 ${
                 docMode === "RESERVATION" ? "bg-nav text-white shadow-xs" : "text-muted hover:text-foreground"
               }`}
@@ -631,17 +998,6 @@ export default function NewSalesInvoicePage() {
             </button>
           </div>
         </div>
-
-        {/* Reservation Notice */}
-        {docMode === "RESERVATION" && (
-          <div className="p-3.5 bg-blue-50 border border-blue-200 rounded-card text-xs text-blue-900 flex items-start gap-2.5">
-            <BookmarkCheck className="w-5 h-5 text-blue-600 shrink-0 mt-0.5" />
-            <div>
-              <strong className="block font-extrabold">نظام الحجز الآمن:</strong>
-              الكميات المحجوزة هنا تُسجّل لصالح العميل ويُصدر لها إيصال بـ QR Code، لكنها <strong>لا تُخصم من الرصيد الفعلي في المخزن</strong> إلا عند إصدار فاتورة بيع فعلية بالمحجوز.
-            </div>
-          </div>
-        )}
 
         {/* Active Customer Reservations Banner */}
         {customerReservations.length > 0 && docMode === "INVOICE" && (
@@ -694,6 +1050,7 @@ export default function NewSalesInvoicePage() {
               }}
               className="w-full h-9 px-3 bg-[#f8fafc] border border-border rounded-element text-xs font-bold outline-none focus:border-brand"
             >
+              <option value="">اختر العميل</option>
               {filteredCustomers.map((c) => (
                 <option key={c.id} value={c.id}>
                   {c.parentId ? "↳ [فرعي] " : ""}
@@ -701,6 +1058,11 @@ export default function NewSalesInvoicePage() {
                 </option>
               ))}
             </select>
+            {chosenCustomer && (
+              <div className="mt-1.5 p-2 bg-blue-50 border border-blue-200 rounded-lg text-[11px] text-blue-900">
+                الائتمان المتاح للعميل: {formatCurrency(Math.max(0, (parentCustomer?.creditLimit ?? chosenCustomer.creditLimit) - (parentCustomer?.currentBalance ?? chosenCustomer.currentBalance)))}
+              </div>
+            )}
             {chosenCustomer?.parentId && parentCustomer && (
               <div className="mt-1.5 p-2 bg-orange-50 border border-orange-200 rounded-lg text-[11px] text-orange-900 space-y-1">
                 <div>
@@ -732,6 +1094,7 @@ export default function NewSalesInvoicePage() {
               onChange={(e) => setWarehouseId(e.target.value)}
               className="w-full h-9 px-3 bg-[#f8fafc] border border-border rounded-element text-xs font-bold outline-none focus:border-brand"
             >
+              <option value="">اختر المخزن</option>
               {availableWarehouses.map((w) => (
                 <option key={w.id} value={w.id}>
                   {w.is_scrap_yard ? "⚠️ [توالف] " : ""}
@@ -783,16 +1146,37 @@ export default function NewSalesInvoicePage() {
 
         {/* Dual-Unit & Scrap Line Items */}
         <div className="bg-surface border border-border rounded-card p-5 shadow-card space-y-4">
-          <div className="flex items-center justify-between border-b border-border pb-3">
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border pb-3">
             <div>
               <h2 className="text-sm font-extrabold text-foreground">
                 بنود الأصناف (تسجيل مزدوج: الوزن + الأسياخ للحديد | الشكاير + الكيلو/الطن للأسمنت + التوالف)
               </h2>
             </div>
-            <Button type="button" variant="soft" size="sm" onClick={handleAddLine}>
-              <PlusCircle className="w-3.5 h-3.5" />
-              <span>إضافة صنف</span>
-            </Button>
+            <div className="flex flex-wrap items-center gap-2">
+              <div className="flex items-center gap-1 rounded-lg border border-border bg-white px-2 py-1">
+                <Barcode className="h-3.5 w-3.5 text-muted" />
+                <input
+                  type="text"
+                  value={quickBarcode}
+                  onChange={(e) => setQuickBarcode(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter") {
+                      e.preventDefault();
+                      handleQuickBarcodeAdd();
+                    }
+                  }}
+                  placeholder="امسح الباركود أو اكتب الكود..."
+                  className="h-6 w-44 bg-transparent text-xs outline-none"
+                />
+                <Button type="button" variant="outline" size="sm" onClick={handleQuickBarcodeAdd} className="h-6 px-2 text-[11px]">
+                  إضافة
+                </Button>
+              </div>
+              <Button type="button" variant="soft" size="sm" onClick={handleAddLine}>
+                <PlusCircle className="w-3.5 h-3.5" />
+                <span>إضافة صنف</span>
+              </Button>
+            </div>
           </div>
 
           <div className="space-y-3">
@@ -800,6 +1184,8 @@ export default function NewSalesInvoicePage() {
               const prod = availableProducts.find((p) => p.id === line.productId);
               const allowedUnits = getAllowedUnitsForProduct(prod);
               const lineTotal = Math.max(0, line.enteredQty * line.unitPrice - (line.discount || 0));
+              const availableStock = getAvailableStock(line);
+              const stockWarning = getStockWarning(line);
 
               return (
                 <div
@@ -814,17 +1200,23 @@ export default function NewSalesInvoicePage() {
                       <label className="block text-[10px] font-bold text-muted mb-1">
                         #{index + 1} الصنف
                       </label>
-                      <select
-                        value={line.productId}
-                        onChange={(e) => updateLineField(line.key, { productId: e.target.value })}
-                        className="w-full h-9 px-2.5 bg-white border border-border rounded-lg text-xs font-bold"
-                      >
-                        {availableProducts.map((p) => (
-                          <option key={p.id} value={p.id}>
-                            {p.name}
-                          </option>
-                        ))}
-                      </select>
+                      <div className="flex gap-1.5">
+                        <select
+                          value={line.productId}
+                          onChange={(e) => updateLineField(line.key, { productId: e.target.value })}
+                          className="h-9 min-w-0 flex-1 rounded-lg border border-border bg-white px-2.5 text-xs font-bold"
+                        >
+                          <option value="">اختر الصنف</option>
+                          {availableProducts.map((p) => (
+                            <option key={p.id} value={p.id}>
+                              {p.name}{warehouseId && (availableStockByProduct[`${warehouseId}::${p.id}`] ?? 0) <= 0 ? " — لا يوجد رصيد في هذا المخزن" : ""}
+                            </option>
+                          ))}
+                        </select>
+                        <button type="button" onClick={() => setBarcodeScanLine(line.key)} className="inline-flex h-9 w-10 flex-shrink-0 items-center justify-center rounded-lg border border-border bg-white text-foreground hover:bg-gray-50" title="مسح باركود بالكاميرا" aria-label="مسح باركود بالكاميرا">
+                          <Camera className="h-4 w-4" />
+                        </button>
+                      </div>
                     </div>
 
                     {/* Unit */}
@@ -845,15 +1237,31 @@ export default function NewSalesInvoicePage() {
 
                     {/* Qty */}
                     <div className="md:col-span-2">
-                      <label className="block text-[10px] font-bold text-muted mb-1">الكمية ({line.enteredUnitCode === "BAG" ? "شيكارة" : line.enteredUnitCode === "TON" ? "طن" : line.enteredUnitCode === "KG" ? "كجم" : "وحدة"})</label>
-                      <input
-                        type="number"
+                      <label className="block text-[10px] font-bold text-muted mb-1">الكمية ({formatUnitLabel(line.enteredUnitCode)})</label>
+                      <NumericInput
                         step="0.001"
                         min="0.001"
                         value={line.enteredQty}
                         onChange={(e) => updateLineField(line.key, { enteredQty: Number(e.target.value) })}
-                        className="w-full h-9 px-2.5 bg-white border border-border rounded-lg text-xs font-extrabold text-center"
+                        aria-invalid={Boolean(getQuantityPrecisionError(line))}
+                        aria-describedby={getQuantityPrecisionError(line) ? `quantity-error-${line.key}` : undefined}
+                        className={`w-full h-9 px-2.5 bg-white border rounded-lg text-xs font-extrabold text-center ${
+                          getQuantityPrecisionError(line) ? "border-rose-500" : "border-border"
+                        }`}
                       />
+                      {getQuantityPrecisionError(line) && (
+                        <p id={`quantity-error-${line.key}`} role="alert" className="mt-1 text-[10px] font-bold text-rose-700">
+                          {getQuantityPrecisionError(line)}
+                        </p>
+                      )}
+                      {line.productId && warehouseId && !isDirectDropship && (
+                        <p className={`mt-1 text-[10px] font-bold ${stockWarning ? "text-rose-700" : "text-emerald-700"}`}>
+                          المتاح: {(availableStock / (line.conversionFactor || 1)).toFixed(3)} {formatUnitLabel(line.enteredUnitCode)}
+                        </p>
+                      )}
+                      {stockWarning && (
+                        <p role="alert" className="mt-1 text-[10px] font-bold text-rose-700">{stockWarning}</p>
+                      )}
                     </div>
 
                     {/* Price */}
@@ -861,8 +1269,7 @@ export default function NewSalesInvoicePage() {
                       <label className="block text-[10px] font-bold text-muted mb-1">
                         سعر الوحدة {line.isScrap ? "(سعر التالف)" : ""}
                       </label>
-                      <input
-                        type="number"
+                      <NumericInput
                         step="0.5"
                         min="0"
                         value={line.unitPrice}
@@ -895,94 +1302,138 @@ export default function NewSalesInvoicePage() {
                     </div>
                   </div>
 
-                  {/* Dual-Unit Bar/Weight row + Scrap custom price toggle */}
-                  <div className="grid grid-cols-1 sm:grid-cols-4 gap-3 pt-2 border-t border-dashed border-gray-200 items-center text-xs">
-                    {prod?.steelDiameterMm ? (
-                      <>
+                  {/* Dual-Unit Weight (Ton <-> Kg) + Size + Notes + Scrap row */}
+                  {(() => {
+                    const lineSizes = productSizes.filter((s) => s.product_id === line.productId);
+                    const chosenSz = lineSizes.find((s) => s.id === line.productSizeId);
+                    const effBagKg = resolveEffectiveBagWeightKg({
+                      sizeBagWeightKg: chosenSz?.bag_weight_kg,
+                      productBagWeightKg: prod?.bagWeightKg,
+                      brandDefaultBagWeightKg: prod?.brandBagWeightKg,
+                    });
+                    const activeDiameter = chosenSz?.diameter_mm || prod?.steelDiameterMm;
+                    return (
+                    <div className="grid grid-cols-1 sm:grid-cols-6 gap-3 pt-2 border-t border-dashed border-gray-200 items-end text-xs">
+                      <div>
+                        <label className="block text-[10px] text-gray-500 font-bold mb-0.5">الوزن بالطن</label>
+                        <NumericInput
+                          step="0.001"
+                          min="0"
+                          placeholder="بالطن"
+                          value={line.weightTons}
+                          onChange={(e) => updateLineField(line.key, { weightTons: e.target.value })}
+                          className="w-full h-8 px-2 bg-white border border-gray-300 rounded-md text-xs font-bold text-brand-dark"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-[10px] text-gray-500 font-bold mb-0.5">الوزن بالكيلو (كجم){effBagKg ? ` · شيكارة ${effBagKg} كجم` : ""}</label>
+                        <NumericInput
+                          step="0.1"
+                          min="0"
+                          placeholder="بالكيلو"
+                          value={line.weightKg}
+                          onChange={(e) => updateLineField(line.key, { weightKg: e.target.value })}
+                          className="w-full h-8 px-2 bg-white border border-gray-300 rounded-md text-xs font-bold"
+                        />
+                      </div>
+
+                      {activeDiameter ? (
                         <div>
                           <label className="block text-[10px] text-gray-500 font-bold mb-0.5 flex items-center gap-1">
                             <Scale className="w-3 h-3 text-brand" />
-                            <span>عدد الأسياخ (قطر {prod.steelDiameterMm} مم)</span>
+                            <span>الأسياخ ({activeDiameter} مم)</span>
                           </label>
-                          <input
-                            type="number"
+                          <NumericInput
                             min="0"
-                            placeholder="مثلاً 110 سيخ"
+                            placeholder="عدد الأسياخ"
                             value={line.barsCount}
                             onChange={(e) => updateLineField(line.key, { barsCount: e.target.value })}
                             className="w-full h-8 px-2 bg-white border border-gray-300 rounded-md text-xs font-bold"
                           />
                         </div>
+                      ) : (
                         <div>
-                          <label className="block text-[10px] text-gray-500 font-bold mb-0.5">الوزن الفعلي بالكيلو (كجم)</label>
-                          <input
-                            type="number"
-                            step="0.1"
+                          <label className="block text-[10px] text-gray-500 font-bold mb-0.5">خصم الصنف (ج.م)</label>
+                          <NumericInput
                             min="0"
-                            placeholder="تعديل من الميزان"
-                            value={line.weightKg}
-                            onChange={(e) => updateLineField(line.key, { weightKg: e.target.value })}
+                            value={line.discount}
+                            onChange={(e) => updateLineField(line.key, { discount: Number(e.target.value) })}
                             className="w-full h-8 px-2 bg-white border border-gray-300 rounded-md text-xs font-bold"
                           />
                         </div>
-                      </>
-                    ) : prod?.bagWeightKg ? (
+                      )}
+
                       <div>
-                        <label className="block text-[10px] text-gray-500 font-bold mb-0.5">الوزن المكافئ بالكيلو (شيكارة {prod.bagWeightKg} كجم)</label>
-                        <input
-                          type="number"
-                          step="1"
-                          min="0"
-                          placeholder="أو اكتب الوزن بالكيلو"
-                          value={line.weightKg || Math.round(line.enteredQty * line.conversionFactor * prod.bagWeightKg)}
-                          onChange={(e) => updateLineField(line.key, { weightKg: e.target.value })}
-                          className="w-full h-8 px-2 bg-white border border-gray-300 rounded-md text-xs font-bold"
-                        />
+                        <label className="block text-[10px] text-gray-500 font-bold mb-0.5">المقاس (بجوار الملاحظات)</label>
+                        {lineSizes.length > 0 ? (
+                          <select
+                            value={line.productSizeId}
+                            onChange={(e) => updateLineField(line.key, { productSizeId: e.target.value })}
+                            className="w-full h-8 px-2 bg-white border border-brand/40 rounded-md text-xs font-extrabold"
+                          >
+                            <option value="">اختر المقاس</option>
+                            {lineSizes.map((s) => (
+                              <option key={s.id} value={s.id}>
+                                {s.size_label} (متاح {Number(s.stock_qty || 0)})
+                              </option>
+                            ))}
+                          </select>
+                        ) : (
+                          <div className="h-8 flex items-center text-[11px] text-gray-400">بدون مقاسات</div>
+                        )}
                       </div>
-                    ) : (
-                      <div className="text-[11px] text-gray-400">صنف بوحدة قياس مفردة ({prod?.baseUnitName})</div>
-                    )}
 
-                    {/* Line Discount */}
-                    <div>
-                      <label className="block text-[10px] text-gray-500 font-bold mb-0.5">خصم الصنف (ج.م)</label>
-                      <input
-                        type="number"
-                        min="0"
-                        value={line.discount}
-                        onChange={(e) => updateLineField(line.key, { discount: Number(e.target.value) })}
-                        className="w-full h-8 px-2 bg-white border border-gray-300 rounded-md text-xs font-bold"
-                      />
-                    </div>
-
-                    {/* Scrap Sale Toggle (Req #6) */}
-                    <div className="space-y-1">
-                      <label className="flex items-center gap-1.5 font-bold text-amber-800 cursor-pointer">
-                        <input
-                          type="checkbox"
-                          checked={line.isScrap}
-                          onChange={(e) =>
-                            updateLineField(line.key, {
-                              isScrap: e.target.checked,
-                              customPriceOverride: e.target.checked,
-                            })
-                          }
-                          className="rounded border-amber-400 text-amber-600"
-                        />
-                        <Wrench className="w-3.5 h-3.5" />
-                        <span>بيع كـ توالف بسعر مخصص</span>
-                      </label>
-                      {line.isScrap && (
+                      <div>
+                        <label className="block text-[10px] text-gray-500 font-bold mb-0.5">ملاحظات البند</label>
                         <input
                           type="text"
-                          placeholder="سبب التلف / الملاحظة (كسر، رطوبة...)"
-                          value={line.scrapReason}
-                          onChange={(e) => updateLineField(line.key, { scrapReason: e.target.value })}
-                          className="w-full h-7 px-2 bg-white border border-amber-300 rounded text-[11px]"
+                          placeholder="ملاحظة خاصة بالبند..."
+                          value={line.lineNotes}
+                          onChange={(e) => updateLineField(line.key, { lineNotes: e.target.value })}
+                          className="w-full h-8 px-2 bg-white border border-gray-300 rounded-md text-xs"
                         />
-                      )}
+                      </div>
+
+                      <div className="space-y-1">
+                        {activeDiameter && (
+                          <div className="mb-1">
+                            <label className="block text-[10px] text-gray-500 font-bold mb-0.5">خصم الصنف</label>
+                            <NumericInput
+                              min="0"
+                              value={line.discount}
+                              onChange={(e) => updateLineField(line.key, { discount: Number(e.target.value) })}
+                              className="w-full h-7 px-2 bg-white border border-gray-300 rounded-md text-xs font-bold"
+                            />
+                          </div>
+                        )}
+                        <label className="flex items-center gap-1.5 font-bold text-amber-800 cursor-pointer">
+                          <input
+                            type="checkbox"
+                            checked={line.isScrap}
+                            onChange={(e) =>
+                              updateLineField(line.key, {
+                                isScrap: e.target.checked,
+                                customPriceOverride: e.target.checked,
+                              })
+                            }
+                            className="rounded border-amber-400 text-amber-600"
+                          />
+                          <Wrench className="w-3.5 h-3.5" />
+                          <span>توالف بسعر مخصص</span>
+                        </label>
+                        {line.isScrap && (
+                          <input
+                            type="text"
+                            placeholder="سبب التلف..."
+                            value={line.scrapReason}
+                            onChange={(e) => updateLineField(line.key, { scrapReason: e.target.value })}
+                            className="w-full h-7 px-2 bg-white border border-amber-300 rounded text-[11px]"
+                          />
+                        )}
+                      </div>
                     </div>
-                  </div>
+                    );
+                  })()}
                 </div>
               );
             })}
@@ -1002,14 +1453,29 @@ export default function NewSalesInvoicePage() {
                 <button
                   key={pt}
                   type="button"
-                  onClick={() => setPaymentType(pt)}
+                  onClick={() => {
+                    setPaymentType(pt);
+                    if (docMode === "RESERVATION") {
+                      setPaidAmount(pt === "CASH" ? totalAmount : 0);
+                    }
+                  }}
                   className={`py-2 px-3 rounded-lg text-xs font-bold border transition-all ${
                     paymentType === pt
                       ? "bg-brand-soft border-brand text-brand-dark"
                       : "bg-[#f8fafc] border-border text-muted hover:text-foreground"
                   }`}
                 >
-                  {pt === "CASH" ? "نقدي / كلي" : pt === "CREDIT" ? "آجل (على الحساب)" : "دفع جزئي"}
+                  {docMode === "RESERVATION"
+                    ? pt === "CASH"
+                      ? "تحصيل كامل قيمة الحجز"
+                      : pt === "CREDIT"
+                        ? "بدون عربون"
+                        : "تحصيل عربون"
+                    : pt === "CASH"
+                      ? "نقدي / كلي"
+                      : pt === "CREDIT"
+                        ? "آجل (على الحساب)"
+                        : "دفع جزئي"}
                 </button>
               ))}
             </div>
@@ -1017,12 +1483,21 @@ export default function NewSalesInvoicePage() {
             {paymentType !== "CREDIT" && (
               <div className="space-y-3">
                 <div>
-                  <label className="block text-[11px] font-bold text-muted mb-1">طريقة الدفع المستلمة (مضافة من الإعدادات)</label>
+                  <label htmlFor="sales-payment-method-select" className="block text-[11px] font-bold text-muted mb-1">
+                    طريقة الدفع المستلمة (مضافة من الإعدادات) <span className="text-rose-600">*</span>
+                  </label>
                   <select
+                    id="sales-payment-method-select"
                     value={selectedPayMethodId}
-                    onChange={(e) => setSelectedPayMethodId(e.target.value)}
-                    className="w-full h-9 px-3 bg-[#f8fafc] border border-border rounded-element text-xs font-bold"
+                    onChange={(e) => {
+                      setSelectedPayMethodId(e.target.value);
+                      if (formError.includes("طريقة الدفع")) setFormError("");
+                    }}
+                    className={`w-full h-9 px-3 bg-[#f8fafc] border rounded-element text-xs font-bold ${
+                      !selectedPayMethodId && cappedPaidAmount > 0 ? "border-rose-400 ring-1 ring-rose-300" : "border-border"
+                    }`}
                   >
+                    <option value="">اختر طريقة الدفع</option>
                     {paymentMethods.map((m) => (
                       <option key={m.id} value={m.id}>
                         {m.name_ar} {m.requires_proof_image ? "📷 (يتطلب صورة)" : ""}
@@ -1036,11 +1511,10 @@ export default function NewSalesInvoicePage() {
 
                 <div>
                   <label className="block text-[11px] font-bold text-muted mb-1">المبلغ المدفوع الآن (ج.م)</label>
-                  <input
-                    type="number"
+                    <NumericInput
                     min="0"
                     max={totalAmount}
-                    value={paidAmount}
+                    value={cappedPaidAmount}
                     onChange={(e) => setPaidAmount(Number(e.target.value))}
                     className="w-full h-10 px-3 bg-white border border-border rounded-element text-sm font-black"
                   />
@@ -1061,6 +1535,58 @@ export default function NewSalesInvoicePage() {
               </div>
             )}
 
+            {docMode === "INVOICE" && (
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 p-3 bg-gray-50 rounded-xl border border-gray-200 text-xs">
+                <div>
+                  <label className="block text-[11px] font-bold text-muted mb-1">مندوب التوصيل / السائق</label>
+                  <select value={deliveredById} onChange={(e) => setDeliveredById(e.target.value)} className="w-full h-9 px-2 bg-white border rounded-lg font-bold">
+                    <option value="">غير محدد</option>
+                    {staffList.map((s) => (
+                      <option key={s.id} value={s.id}>{s.full_name}{s.role_code === "DELIVERY" ? " (مندوب توصيل)" : ""}</option>
+                    ))}
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-[11px] font-bold text-muted mb-1">مسؤول التحميل (المحمّل)</label>
+                  <select value={loadedById} onChange={(e) => setLoadedById(e.target.value)} className="w-full h-9 px-2 bg-white border rounded-lg font-bold">
+                    <option value="">غير محدد</option>
+                    {staffList.map((s) => <option key={s.id} value={s.id}>{s.full_name}</option>)}
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-[11px] font-bold text-muted mb-1">الشيّال / العتّال</label>
+                  <select value={carriedById} onChange={(e) => setCarriedById(e.target.value)} className="w-full h-9 px-2 bg-white border rounded-lg font-bold">
+                    <option value="">غير محدد</option>
+                    {staffList.map((s) => <option key={s.id} value={s.id}>{s.full_name}</option>)}
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-[11px] font-bold text-muted mb-1">المقاول الوسيط (اختياري للعمولة)</label>
+                  <select value={contractorId} onChange={(e) => setContractorId(e.target.value)} className="w-full h-9 px-2 bg-white border rounded-lg font-bold">
+                    <option value="">بيع مباشر بدون مقاول</option>
+                    {contractorsList.map((c) => (
+                      <option key={c.id} value={c.id}>
+                        {c.name_ar} ({c.commission_type === "PERCENT" ? `${c.commission_value}%` : `${c.commission_value} ج.م`})
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                {contractorId && (
+                  <div className="sm:col-span-2">
+                    <label className="block text-[11px] font-bold text-muted mb-1">قيمة عمولة المقاول لهذه الفاتورة (تُحسب تلقائياً أو عدّلها)</label>
+                    <NumericInput
+                      step="0.01"
+                      min="0"
+                      placeholder="اتركه فارغاً للحساب التلقائي"
+                      value={contractorCommissionOverride}
+                      onChange={(e) => setContractorCommissionOverride(e.target.value)}
+                      className="w-full h-9 px-2 bg-white border rounded-lg font-bold"
+                    />
+                  </div>
+                )}
+              </div>
+            )}
+
             <div>
               <label className="block text-[11px] font-bold text-muted mb-1">ملاحظات على الفاتورة / عنوان التوصيل</label>
               <textarea
@@ -1077,13 +1603,17 @@ export default function NewSalesInvoicePage() {
             <div className="space-y-3">
               <div className="flex justify-between text-xs text-muted font-bold">
                 <span>إجمالي البنود:</span>
-                <span>{formatCurrency(subtotal)}</span>
+                <span>{hasRealLineForTotals ? formatCurrency(subtotal) : "—"}</span>
+              </div>
+
+              <div className="flex items-center justify-between text-xs">
+                <span className="font-bold text-muted">ضريبة القيمة المضافة:</span>
+                <strong className="text-amber-700">{hasRealLineForTotals ? formatCurrency(vatAmount) : "—"}</strong>
               </div>
 
               <div className="flex items-center justify-between text-xs">
                 <span className="font-bold text-muted">خصم إضافي على الفاتورة:</span>
-                <input
-                  type="number"
+                  <NumericInput
                   min="0"
                   value={invoiceDiscount}
                   onChange={(e) => setInvoiceDiscount(Number(e.target.value))}
@@ -1096,8 +1626,7 @@ export default function NewSalesInvoicePage() {
                   <Truck className="w-3.5 h-3.5" />
                   <span>النولون / المشال المحمّل:</span>
                 </span>
-                <input
-                  type="number"
+                  <NumericInput
                   min="0"
                   value={freightCharge}
                   onChange={(e) => setFreightCharge(Number(e.target.value))}
@@ -1107,15 +1636,27 @@ export default function NewSalesInvoicePage() {
 
               <div className="pt-3 border-t border-border flex justify-between items-center">
                 <span className="text-base font-extrabold">الإجمالي المستحق:</span>
-                <span className="text-2xl font-black text-brand">{formatCurrency(totalAmount)}</span>
+                <span className="text-2xl font-black text-brand">{hasRealLineForTotals ? formatCurrency(totalAmount) : "—"}</span>
               </div>
 
               <div className="p-3 bg-gray-50 rounded-xl border border-gray-200 flex justify-between text-xs font-bold">
-                <span>المدفوع الآن: {formatCurrency(paidAmount)}</span>
-                <span className={remainingBalance > 0 ? "text-rose-600" : "text-emerald-600"}>
-                  المتبقي: {formatCurrency(remainingBalance)}
+                <span>المدفوع الآن: {hasRealLineForTotals ? formatCurrency(cappedPaidAmount) : "—"}</span>
+                <span className={remainingBalance > 0 ? "text-rose-700" : "text-emerald-700"}>
+                  المتبقي: {hasRealLineForTotals ? formatCurrency(remainingBalance) : "—"}
                 </span>
               </div>
+            </div>
+
+            <div aria-live="assertive" aria-atomic="true" className="min-h-0">
+              {formError && <div role="alert" className="rounded-lg border border-rose-200 bg-rose-50 px-4 py-3 text-sm font-bold text-rose-800">{formError}</div>}
+            </div>
+            <div aria-live="polite" aria-atomic="true" className="min-h-0">
+              {formSuccess && (
+                <div role="status" className="rounded-lg border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm font-bold text-emerald-800">
+                  <p>{formSuccess}</p>
+                  {lastInvoice && <Link href={`/sales/${lastInvoice.id}`} className="mt-1 inline-block underline">فتح الفاتورة {lastInvoice.number}</Link>}
+                </div>
+              )}
             </div>
 
             <div className="flex flex-wrap gap-2 pt-2">
@@ -1146,7 +1687,7 @@ export default function NewSalesInvoicePage() {
                     type="button"
                     variant="default"
                     className="flex-[2] h-11 text-sm"
-                    disabled={isSubmitting || uploadingProof}
+                    disabled={isSubmitting || uploadingProof || !salesFormComplete}
                     onClick={() => handleSubmit(true)}
                   >
                     <CheckCircle2 className="w-4 h-4" />
@@ -1158,6 +1699,20 @@ export default function NewSalesInvoicePage() {
           </div>
         </div>
       </div>
+      {barcodeScanLine && (
+        <BarcodeScanner
+          onClose={() => setBarcodeScanLine(null)}
+          onDetected={(value) => {
+            const product = availableProducts.find((item) => item.barcode === value || item.code === value);
+            setBarcodeScanLine(null);
+            if (!product) {
+              setFormError(`لم يتم العثور على صنف بالباركود ${value}.`);
+              return;
+            }
+            updateLineField(barcodeScanLine, { productId: product.id });
+          }}
+        />
+      )}
     </AppShell>
   );
 }

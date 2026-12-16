@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
 import Link from "next/link";
 import {
   FileSpreadsheet,
@@ -21,8 +21,12 @@ import {
 import { AppShell } from "@/components/layout/app-shell";
 import { StatCard } from "@/components/ui/stat-card";
 import { Button } from "@/components/ui/button";
+import { NumericInput } from "@/components/ui/numeric-input";
 import { StatusBadge } from "@/components/ui/status-badge";
 import { formatCurrency, formatDate } from "@/lib/utils";
+import { createClient } from "@/lib/supabase/client";
+import { convertQuotationToInvoiceAction, createQuotationAction } from "@/server/actions/reports";
+import { createReservationAction } from "@/server/actions/sales";
 
 interface QuoteRow {
   id: string;
@@ -39,78 +43,80 @@ interface QuoteRow {
   notes?: string;
 }
 
-const initialQuotes: QuoteRow[] = [
-  {
-    id: "quo-001",
-    quote_number: "QUO-2026-0045",
-    customer_name: "شركة المعمار الحديث للمقاولات",
-    quote_date: "2026-11-21",
-    expiry_date: "2026-11-23", // 48-hour validity
-    items_summary: "حديد تسليح عز 10 مم مشرشر (10 طن) + 12 مم (15 طن)",
-    total_amount: 1058000,
-    is_stock_reserved: true,
-    status: "ACTIVE",
-    created_by_name: "سارة حسن (كاشير)",
-    notes: "سعر الحديد مربوط بسعر مصنع عز اليوم - صالح لمدة 48 ساعة فقط",
-  },
-  {
-    id: "quo-002",
-    quote_number: "QUO-2026-0044",
-    customer_name: "مؤسسة الأمل للتشييد والتعمير",
-    quote_date: "2026-11-20",
-    expiry_date: "2026-11-22",
-    items_summary: "أسمنت السويدي مقاوم 42.5 (300 شيكارة)",
-    total_amount: 43500,
-    is_stock_reserved: true,
-    status: "ACTIVE",
-    created_by_name: "أحمد عبد الله (محاسب)",
-    notes: "حجز كميات صب الأساسات لمشروع المعادي",
-  },
-  {
-    id: "quo-003",
-    quote_number: "QUO-2026-0041",
-    customer_name: "شركة الصفوة للاستثمار العقاري",
-    quote_date: "2026-11-18",
-    expiry_date: "2026-11-20",
-    items_summary: "حديد تسليح عز 10 مم (5 طن)",
-    total_amount: 212500,
-    is_stock_reserved: false,
-    status: "CONVERTED",
-    created_by_name: "سارة حسن (كاشير)",
-    converted_invoice_number: "INV-2026-0042",
-    notes: "تم التحويل بنجاح لفاتورة مبيعات معتمدة",
-  },
-  {
-    id: "quo-004",
-    quote_number: "QUO-2026-0038",
-    customer_name: "مقاولات المهندس سامح فخري",
-    quote_date: "2026-11-15",
-    expiry_date: "2026-11-17",
-    items_summary: "رمل حرش محاجر (40 م³)",
-    total_amount: 16000,
-    is_stock_reserved: false,
-    status: "EXPIRED",
-    created_by_name: "سارة حسن (كاشير)",
-    notes: "انتهت فترة السريان ولم يتم تأكيد التعاقد - أفرج عن الحجز آلياً",
-  },
-];
+interface CustomerOption { id: string; name_ar: string }
+interface ProductOption { id: string; name_ar: string; base_unit_id: string; current_sale_price: number }
+interface WarehouseOption { id: string; name_ar: string }
 
 export default function QuotesPage() {
-  const [quotes, setQuotes] = useState<QuoteRow[]>(initialQuotes);
+  const [quotes, setQuotes] = useState<QuoteRow[]>([]);
+  const [reservations, setReservations] = useState<QuoteRow[]>([]);
+  const [customers, setCustomers] = useState<CustomerOption[]>([]);
+  const [products, setProducts] = useState<ProductOption[]>([]);
+  const [warehouses, setWarehouses] = useState<WarehouseOption[]>([]);
   const [searchTerm, setSearchTerm] = useState("");
   const [statusFilter, setStatusFilter] = useState("ALL");
   const [isModalOpen, setIsModalOpen] = useState(false);
 
   // Form state
   const [formData, setFormData] = useState({
-    customer_name: "شركة المعمار الحديث للمقاولات",
+    customer_id: "",
+    customer_name: "",
+    product_id: "",
+    product_name: "",
+    warehouse_id: "",
+    base_unit_id: "",
     expiry_hours: "48",
-    product_name: "حديد تسليح عز 10 مم مشرشر أطوال",
-    quantity: 10,
-    unit_price: 42500,
-    is_stock_reserved: true,
-    notes: "السعر صالح لمدة 48 ساعة فقط ومربوط بسعر أرض المصنع",
+    quantity: 0,
+    unit_price: 0,
+    is_stock_reserved: false,
+    notes: "",
   });
+
+  useEffect(() => {
+    const supabase = createClient();
+    void (async () => {
+      const [quotesResult, reservationsResult, customersResult, productsResult, warehousesResult] = await Promise.all([
+        supabase.from("quotations").select("id,quote_number,customer_name_snap,quote_date,expiry_date,items_summary,total_amount,status,converted_doc_number,notes").order("created_at", { ascending: false }),
+        supabase.from("reservations").select("id,reservation_number,customer:customers(name_ar),reservation_date,expiry_date,status,total_amount,notes").order("created_at", { ascending: false }).limit(100),
+        supabase.from("customers").select("id,name_ar").is("parent_customer_id", null).eq("is_active", true).order("name_ar"),
+        supabase.from("products").select("id,name_ar,base_unit_id,current_sale_price").eq("is_active", true).order("name_ar"),
+        supabase.from("warehouses").select("id,name_ar").eq("is_active", true).order("name_ar"),
+      ]);
+
+      const quoteRows: QuoteRow[] = (quotesResult.data || []).map((q: any) => ({
+        id: q.id,
+        quote_number: q.quote_number,
+        customer_name: q.customer_name_snap,
+        quote_date: q.quote_date,
+        expiry_date: q.expiry_date,
+        items_summary: q.items_summary || "-",
+        total_amount: Number(q.total_amount || 0),
+        is_stock_reserved: false,
+        status: q.status === "CONVERTED_INVOICE" || q.status === "CONVERTED_RESERVATION" ? "CONVERTED" : q.status,
+        created_by_name: "",
+        converted_invoice_number: q.converted_doc_number || undefined,
+        notes: q.notes || undefined,
+      }));
+      const reservationRows: QuoteRow[] = (reservationsResult.data || []).map((r: any) => ({
+        id: r.id,
+        quote_number: r.reservation_number,
+        customer_name: r.customer?.name_ar || "عميل",
+        quote_date: r.reservation_date,
+        expiry_date: r.expiry_date || r.reservation_date,
+        items_summary: "حجز مخزني",
+        total_amount: Number(r.total_amount || 0),
+        is_stock_reserved: true,
+        status: r.status === "CANCELLED" ? "REJECTED" : r.status === "COMPLETED" ? "CONVERTED" : "ACTIVE",
+        created_by_name: "",
+        notes: r.notes || undefined,
+      }));
+      setReservations(reservationRows);
+      setQuotes([...quoteRows, ...reservationRows]);
+      setCustomers(customersResult.data || []);
+      setProducts((productsResult.data || []).map((p: any) => ({ ...p, current_sale_price: Number(p.current_sale_price || 0) })));
+      setWarehouses(warehousesResult.data || []);
+    })();
+  }, []);
 
   const filteredQuotes = quotes.filter((q) => {
     const matchesSearch =
@@ -121,63 +127,92 @@ export default function QuotesPage() {
     return matchesSearch && matchesStatus;
   });
 
-  const activeCount = quotes.filter((q) => q.status === "ACTIVE").length;
+  const activeCount = quotes.filter((q) => q.status === "ACTIVE" && !q.is_stock_reserved).length;
   const activeValue = quotes
-    .filter((q) => q.status === "ACTIVE")
+    .filter((q) => q.status === "ACTIVE" && !q.is_stock_reserved)
     .reduce((sum, q) => sum + q.total_amount, 0);
-  const reservedStockCount = quotes.filter((q) => q.is_stock_reserved && q.status === "ACTIVE").length;
-  const convertedCount = quotes.filter((q) => q.status === "CONVERTED").length;
+  const reservedStockCount = reservations.filter((q) => q.status === "ACTIVE").length;
+  const convertedCount = quotes.filter((q) => q.status === "CONVERTED" && !q.is_stock_reserved).length;
   const conversionRate = quotes.length > 0 ? (convertedCount / quotes.length) * 100 : 0;
 
-  const handleConvertToInvoice = (quote: QuoteRow) => {
-    if (
-      !confirm(
-        `هل تريد تحويل عرض السعر ${quote.quote_number} للعميل ${quote.customer_name} إلى فاتورة مبيعات مباشرة؟`
-      )
-    ) {
+  const handleConvertToInvoice = async (quote: QuoteRow) => {
+    if (!quote.is_stock_reserved && !confirm(`هل تريد تحويل عرض السعر ${quote.quote_number} للعميل ${quote.customer_name} إلى فاتورة مبيعات مباشرة؟`)) return;
+    if (quote.is_stock_reserved) {
+      alert("الحجوزات تُحول من شاشة تفاصيل الحجز للحفاظ على السعر المحجوز.");
+      window.location.href = `/reservations/${quote.id}`;
       return;
     }
 
-    const newInvoiceNum = `INV-2026-00${Math.floor(Math.random() * 90 + 50)}`;
-    setQuotes((prev) =>
-      prev.map((q) =>
-        q.id === quote.id
-          ? {
-              ...q,
-              status: "CONVERTED",
-              is_stock_reserved: false,
-              converted_invoice_number: newInvoiceNum,
-            }
-          : q
-      )
-    );
-    alert(`تم تحويل عرض السعر إلى فاتورة مبيعات جديدة رقم: ${newInvoiceNum}`);
+    try {
+      const result = await convertQuotationToInvoiceAction(quote.id);
+      alert(`تم إنشاء فاتورة مبيعات مسودة ${result.invoiceNumber}.`);
+      window.location.reload();
+    } catch (error) {
+      alert(error instanceof Error ? error.message : "تعذر تحويل عرض السعر إلى فاتورة.");
+    }
   };
 
-  const handleCreateQuote = (e: React.FormEvent) => {
+  const handleCreateQuote = async (e: React.FormEvent) => {
     e.preventDefault();
-    const today = new Date();
-    const expDate = new Date();
-    expDate.setHours(today.getHours() + Number(formData.expiry_hours));
+    if (!formData.customer_id || !formData.product_id || formData.quantity <= 0 || formData.unit_price < 0) {
+      alert("يرجى اختيار العميل والصنف وإدخال الكمية والسعر بشكل صحيح.");
+      return;
+    }
 
-    const total = formData.quantity * formData.unit_price;
+    try {
+      const today = new Date();
+      const expiry = new Date(today);
+      expiry.setHours(expiry.getHours() + Number(formData.expiry_hours));
+      const toIsoDate = (value: Date) => value.toISOString().split("T")[0];
+      const line = {
+        product_id: formData.product_id,
+        product_name: formData.product_name,
+        entered_quantity: formData.quantity,
+        entered_unit_id: formData.base_unit_id,
+        conversion_factor: 1,
+        base_quantity: formData.quantity,
+        unit_price: formData.unit_price,
+        line_discount: 0,
+        is_scrap: false,
+      };
 
-    const newQuote: QuoteRow = {
-      id: `quo-${Date.now()}`,
-      quote_number: `QUO-2026-00${quotes.length + 46}`,
-      customer_name: formData.customer_name,
-      quote_date: today.toISOString().split("T")[0],
-      expiry_date: expDate.toISOString().split("T")[0],
-      items_summary: `${formData.product_name} (${formData.quantity})`,
-      total_amount: total,
-      is_stock_reserved: formData.is_stock_reserved,
-      status: "ACTIVE",
-      created_by_name: "أحمد عبد الله (محاسب)",
-      notes: formData.notes,
-    };
+      await createQuotationAction({
+        customer_id: formData.customer_id,
+        customer_name_snap: formData.customer_name,
+        quote_date: toIsoDate(today),
+        expiry_date: toIsoDate(expiry),
+        items_summary: `${formData.product_name} × ${formData.quantity}`,
+        total_amount: formData.quantity * formData.unit_price,
+        lines_json: [line],
+        notes: formData.notes,
+      });
 
-    setQuotes([newQuote, ...quotes]);
-    setIsModalOpen(false);
+      if (formData.is_stock_reserved) {
+        if (!formData.warehouse_id) throw new Error("يلزم اختيار مخزن للحجز.");
+        await createReservationAction({
+          warehouse_id: formData.warehouse_id,
+          customer_id: formData.customer_id,
+          reservation_date: toIsoDate(today),
+          expiry_date: toIsoDate(expiry),
+          notes: formData.notes,
+          lines: [{
+            product_id: formData.product_id,
+            entered_quantity: formData.quantity,
+            entered_unit_id: formData.base_unit_id,
+            conversion_factor: 1,
+            base_quantity: formData.quantity,
+            unit_price: formData.unit_price,
+            line_discount: 0,
+            is_scrap: false,
+          }],
+        });
+      }
+
+      setIsModalOpen(false);
+      window.location.reload();
+    } catch (error) {
+      alert(error instanceof Error ? error.message : "فشل حفظ عرض السعر.");
+    }
   };
 
   return (
@@ -207,17 +242,6 @@ export default function QuotesPage() {
             <PlusCircle className="w-5 h-5" />
             <span>عرض سعر / حجز جديد</span>
           </Button>
-        </div>
-
-        {/* Invariant Alert */}
-        <div className="bg-blue-50 border border-blue-200 rounded-xl p-4 text-xs text-blue-900 flex items-start gap-3">
-          <Lock className="w-5 h-5 text-blue-600 shrink-0 mt-0.5" />
-          <div className="space-y-1">
-            <span className="font-bold">قاعدة حجز البضاعة في المخزن:</span>
-            <p className="leading-relaxed">
-              لما تختار &quot;حجز البضاعة بالمخزن&quot;، الكمية بتتحسب فوراً كـ (بضاعة محجوزة) والرصيد المتاح للبيع بيقل تلقائياً عشان متتبعش لعميل تاني، بس مبتتصرفش فعلياً من المخزن ولا بتتسجل مبيعات إلا لما تعتمد الفاتورة رسمياً. ولو مدة العرض انتهت من غير بيع، البضاعة بترجع متاحة للبيع لوحدها.
-            </p>
-          </div>
         </div>
 
         {/* KPIs */}
@@ -298,6 +322,7 @@ export default function QuotesPage() {
                 </tr>
               </thead>
               <tbody className="divide-y divide-gray-100">
+                {filteredQuotes.length === 0 && <tr><td colSpan={8} className="py-8 text-center text-gray-500">لا توجد عروض أو حجوزات مسجلة</td></tr>}
                 {filteredQuotes.map((quote) => (
                   <tr key={quote.id} className="hover:bg-gray-50/70 transition-colors">
                     <td className="py-3.5 px-4 font-mono">
@@ -401,14 +426,16 @@ export default function QuotesPage() {
                   العميل / المقاول *
                 </label>
                 <select
-                  value={formData.customer_name}
-                  onChange={(e) => setFormData({ ...formData, customer_name: e.target.value })}
+                  value={formData.customer_id}
+                  onChange={(e) => {
+                    const customer = customers.find((item) => item.id === e.target.value);
+                    setFormData({ ...formData, customer_id: e.target.value, customer_name: customer?.name_ar || "" });
+                  }}
                   className="w-full border border-gray-300 rounded-lg p-2.5 text-sm focus:outline-hidden focus:border-primary bg-white"
+                  required
                 >
-                  <option value="شركة المعمار الحديث للمقاولات">شركة المعمار الحديث للمقاولات</option>
-                  <option value="مؤسسة الأمل للتشييد والتعمير">مؤسسة الأمل للتشييد والتعمير</option>
-                  <option value="شركة الصفوة للاستثمار العقاري">شركة الصفوة للاستثمار العقاري</option>
-                  <option value="عميل نقدي عام (مشروع خاص)">عميل نقدي عام (مشروع خاص)</option>
+                  <option value="">اختر عميلًا</option>
+                  {customers.map((customer) => <option key={customer.id} value={customer.id}>{customer.name_ar}</option>)}
                 </select>
               </div>
 
@@ -434,14 +461,22 @@ export default function QuotesPage() {
                     الصنف المطلوب *
                   </label>
                   <select
-                    value={formData.product_name}
-                    onChange={(e) => setFormData({ ...formData, product_name: e.target.value })}
+                    value={formData.product_id}
+                    onChange={(e) => {
+                      const product = products.find((item) => item.id === e.target.value);
+                      setFormData({
+                        ...formData,
+                        product_id: e.target.value,
+                        product_name: product?.name_ar || "",
+                        base_unit_id: product?.base_unit_id || "",
+                        unit_price: product?.current_sale_price || 0,
+                      });
+                    }}
                     className="w-full border border-gray-300 rounded-lg p-2.5 text-sm focus:outline-hidden focus:border-primary bg-white"
+                    required
                   >
-                    <option value="حديد تسليح عز 10 مم مشرشر أطوال">حديد تسليح عز 10 مم (طن)</option>
-                    <option value="حديد تسليح عز 12 مم مشرشر أطوال">حديد تسليح عز 12 مم (طن)</option>
-                    <option value="أسمنت السويدي مقاوم 42.5">أسمنت السويدي مقاوم (شيكارة)</option>
-                    <option value="رمل حرش محاجر فاخر">رمل حرش محاجر (متر مكعب)</option>
+                    <option value="">اختر الصنف</option>
+                    {products.map((product) => <option key={product.id} value={product.id}>{product.name_ar}</option>)}
                   </select>
                 </div>
               </div>
@@ -451,8 +486,7 @@ export default function QuotesPage() {
                   <label className="block text-xs font-semibold text-gray-700 mb-1">
                     الكمية المطلوبة *
                   </label>
-                  <input
-                    type="number"
+                  <NumericInput
                     step="0.1"
                     min="1"
                     value={formData.quantity}
@@ -465,8 +499,7 @@ export default function QuotesPage() {
                   <label className="block text-xs font-semibold text-gray-700 mb-1">
                     سعر الوحدة المعروض (ج.م) *
                   </label>
-                  <input
-                    type="number"
+                  <NumericInput
                     step="1"
                     value={formData.unit_price}
                     onChange={(e) => setFormData({ ...formData, unit_price: Number(e.target.value) })}
@@ -474,6 +507,36 @@ export default function QuotesPage() {
                   />
                 </div>
               </div>
+
+              {formData.is_stock_reserved && (
+                <div>
+                  <label className="block text-xs font-semibold text-gray-700 mb-1">المخزن للحجز *</label>
+                  <select
+                    value={formData.warehouse_id}
+                    onChange={(e) => setFormData({ ...formData, warehouse_id: e.target.value })}
+                    className="w-full border border-gray-300 rounded-lg p-2.5 text-sm focus:outline-hidden focus:border-primary bg-white"
+                    required
+                  >
+                    <option value="">اختر المخزن</option>
+                    {warehouses.map((warehouse) => <option key={warehouse.id} value={warehouse.id}>{warehouse.name_ar}</option>)}
+                  </select>
+                </div>
+              )}
+
+              {formData.is_stock_reserved && (
+                <div>
+                  <label className="block text-xs font-semibold text-gray-700 mb-1">المخزن للحجز *</label>
+                  <select
+                    value={formData.warehouse_id}
+                    onChange={(e) => setFormData({ ...formData, warehouse_id: e.target.value })}
+                    className="w-full border border-gray-300 rounded-lg p-2.5 text-sm focus:outline-hidden focus:border-primary bg-white"
+                    required
+                  >
+                    <option value="">اختر المخزن</option>
+                    {warehouses.map((warehouse) => <option key={warehouse.id} value={warehouse.id}>{warehouse.name_ar}</option>)}
+                  </select>
+                </div>
+              )}
 
               {/* Stock Reservation Option */}
               <div className="p-3.5 rounded-xl border border-blue-200 bg-blue-50/60 space-y-1">
@@ -488,9 +551,6 @@ export default function QuotesPage() {
                     حجز الكمية بالمخزن (تخصيص رصيد محجوز لحين التحويل)
                   </span>
                 </label>
-                <p className="text-[11px] text-gray-600 pr-6">
-                  يمنع بيع هذه الكمية لأي عميل آخر طوال فترة سريان العرض حتى لا يحدث عجز عند الحضور للتنفيذ.
-                </p>
               </div>
 
               <div>

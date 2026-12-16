@@ -23,10 +23,10 @@ const buttonVariants = cva(
         link: "text-brand underline-offset-4 hover:underline",
       },
       size: {
-        default: "h-9 px-3.5 py-2 text-xs",
-        sm: "h-7 px-2.5 text-[11px]",
-        lg: "h-11 px-6 text-sm",
-        icon: "h-9 w-9",
+        default: "h-11 px-3.5 py-2 text-xs",
+        sm: "h-11 px-3 text-[11px]",
+        lg: "h-12 px-6 text-sm",
+        icon: "h-11 w-11",
       },
     },
     defaultVariants: {
@@ -43,7 +43,7 @@ export interface ButtonProps
 }
 
 const Button = React.forwardRef<HTMLButtonElement, ButtonProps>(
-  ({ className, variant, size, ...props }, ref) => {
+  ({ className, variant, size, asChild: _asChild, ...props }, ref) => {
     return (
       <button
         className={cn(buttonVariants({ variant, size, className }))}

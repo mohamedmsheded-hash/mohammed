@@ -280,6 +280,6 @@
 3. `CREATE INDEX idx_invoices_search ON sales_invoices (organization_id, invoice_date, customer_id, status);`
    * لتسريع استعراض فواتير اليوم والتقارير المالية.
 4. `CREATE INDEX idx_cash_movements_box ON cash_movements (cashbox_id, created_at);`
-   * لتسريع استعلام رصيد الخزينة ومطابقة الوردية.
+   * لتسريع استعلام رصيد الخزينة ومطابقة النقدية الفعلية.
 5. `CREATE INDEX idx_audit_entity ON audit_logs (organization_id, entity_name, entity_id);`
    * لتسريع استعراض Timeline العمليات لأي مستند أو صنف.

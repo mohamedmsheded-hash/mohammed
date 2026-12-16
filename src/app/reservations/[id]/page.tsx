@@ -15,12 +15,16 @@ import {
   ShieldAlert,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { NumericInput } from "@/components/ui/numeric-input";
 import { QrCodeSvg } from "@/components/ui/qr-code";
 import { formatCurrency, formatDate } from "@/lib/utils";
 import { buildWhatsAppUrl, formatInvoiceWhatsAppMessage } from "@/lib/whatsapp";
 import { createClient } from "@/lib/supabase/client";
+import { useRealtimeRefresh } from "@/lib/supabase/realtime";
 import { createReceiptVoucherAction } from "@/server/actions/finance";
-import { createSalesInvoiceDraft, approveSalesInvoice, cancelReservationAction } from "@/server/actions/sales";
+import { createSalesInvoiceDraft, approveSalesInvoice, cancelReservationAction, editReservationAction } from "@/server/actions/sales";
+import { getReservationInvoicePaidAmount } from "@/lib/reservation-accounting";
+import { kgToTons, tonsToKg } from "@/lib/weight-conversion";
 
 export default function ReservationQrViewPage() {
   const params = useParams();
@@ -42,8 +46,31 @@ export default function ReservationQrViewPage() {
   const [proofFile, setProofFile] = useState<File | null>(null);
   const [busy, setBusy] = useState(false);
 
-  const loadReservation = async () => {
-    setLoading(true);
+  // Edit & Cancel Reservation State (Item 5)
+  const [showEditModal, setShowEditModal] = useState(false);
+  const [warehouses, setWarehouses] = useState<any[]>([]);
+  const [products, setProducts] = useState<any[]>([]);
+  const [productSizes, setProductSizes] = useState<any[]>([]);
+  const [units, setUnits] = useState<any[]>([]);
+  const [subCustomers, setSubCustomers] = useState<any[]>([]);
+  const [editWarehouseId, setEditWarehouseId] = useState("");
+  const [editSubCustomerId, setEditSubCustomerId] = useState("");
+  const [editResDate, setEditResDate] = useState("");
+  const [editExpiryDate, setEditExpiryDate] = useState("");
+  const [editDiscount, setEditDiscount] = useState(0);
+  const [editFreight, setEditFreight] = useState(0);
+  const [editNotes, setEditNotes] = useState("");
+  const [editLines, setEditLines] = useState<any[]>([]);
+  const [editError, setEditError] = useState("");
+
+  const [showCancelModal, setShowCancelModal] = useState(false);
+  const [cancelReason, setCancelReason] = useState("");
+  const [cancelRefundMode, setCancelRefundMode] = useState<"CREDIT_CUSTOMER" | "REFUND_CASH" | "NONE">("CREDIT_CUSTOMER");
+  const [cancelCashboxId, setCancelCashboxId] = useState("");
+  const [cancelError, setCancelError] = useState("");
+
+  const loadReservation = async (silent = false, logScan = false) => {
+    if (!silent) setLoading(true);
     const supabase = createClient();
 
     const { data: { user } } = await supabase.auth.getUser();
@@ -84,31 +111,53 @@ export default function ReservationQrViewPage() {
       setPayAmount(Math.max(0, Number(res.remaining_amount || 0)));
 
       // Log QR scan access into audit_logs
-      await supabase.from("audit_logs").insert({
-        organization_id: res.organization_id,
-        user_id: user.id,
-        action: "QR_SCAN_RESERVATION",
-        entity_name: "reservations",
-        entity_id: res.id,
-        new_values: { reservation_number: res.reservation_number },
-      });
+      if (logScan) {
+        await supabase.from("audit_logs").insert({
+          organization_id: res.organization_id,
+          user_id: user.id,
+          action: "QR_SCAN_RESERVATION",
+          entity_name: "reservations",
+          entity_id: res.id,
+          new_values: { reservation_number: res.reservation_number },
+        });
+      }
 
-      const [{ data: recs }, { data: methods }, { data: boxes }] = await Promise.all([
+      const [{ data: recs }, { data: methods }, { data: boxes }, { data: whs }, { data: prods }, { data: szs }, { data: un }, { data: subs }] = await Promise.all([
         supabase.from("receipts").select("*").eq("reservation_id", res.id).order("created_at", { ascending: false }),
         supabase.from("payment_methods").select("*").eq("is_active", true).order("sort_order"),
-        supabase.from("cashboxes").select("id,name_ar,type").eq("is_active", true),
+        supabase.from("cashboxes").select("id,name_ar,type,current_balance").eq("is_active", true).order("current_balance", { ascending: false }),
+        supabase.from("warehouses").select("id,name_ar").eq("organization_id", res.organization_id).eq("is_active", true).order("name_ar"),
+        supabase.from("products").select("id,name_ar,base_unit_id,current_sale_price").eq("organization_id", res.organization_id).eq("is_active", true).order("name_ar"),
+        supabase.from("product_sizes").select("id,product_id,size_label").eq("organization_id", res.organization_id).eq("is_active", true).order("sort_order"),
+        supabase.from("units").select("id,code,name_ar"),
+        supabase.from("customers").select("id,name_ar").eq("parent_customer_id", res.customer_id).eq("is_active", true).order("name_ar"),
       ]);
       setReceipts(recs || []);
       setPaymentMethods(methods || []);
       setCashboxes(boxes || []);
+      setWarehouses(whs || []);
+      setProducts(prods || []);
+      setProductSizes(szs || []);
+      setUnits(un || []);
+      setSubCustomers(subs || []);
       if (methods?.[0]) setPayMethodId(methods[0].id);
+      if (boxes?.[0]) {
+        const positive = boxes.find((b: any) => Number(b.current_balance || 0) > 0);
+        setCancelCashboxId((positive || boxes[0]).id);
+      }
     }
 
     setLoading(false);
   };
 
+  useRealtimeRefresh(
+    ["reservations", "reservation_lines", "receipts", "payment_methods", "cashboxes", "customers", "warehouses"],
+    () => loadReservation(true),
+    () => !showPayModal && !busy
+  );
+
   useEffect(() => {
-    if (identifier) void loadReservation();
+    if (identifier) void loadReservation(false, true);
   }, [identifier]);
 
   const handleConvertRemainingToInvoice = async () => {
@@ -137,13 +186,15 @@ export default function ReservationQrViewPage() {
         payment_type: Number(reservation.remaining_amount) > 0 ? "SPLIT" : "CASH",
         discount_amount: Number(reservation.discount_amount || 0),
         freight_charge: Number(reservation.freight_charge || 0),
-        paid_amount: Number(reservation.paid_amount || 0),
+        paid_amount: getReservationInvoicePaidAmount(reservation.id, Number(reservation.paid_amount || 0)),
         notes: `صرف محجوز سابقاً رقم ${reservation.reservation_number}`,
         lines: unfulfilled.map((rl: any) => {
           const remBase = Number(rl.base_quantity) - Number(rl.fulfilled_base_qty || 0);
           const factor = Number(rl.conversion_factor || 1);
           return {
             product_id: rl.product_id,
+            product_size_id: rl.product_size_id || null,
+            size_label_snap: rl.size_label_snap || null,
             entered_quantity: Number((remBase / factor).toFixed(3)),
             entered_unit_id: rl.entered_unit_id,
             conversion_factor: factor,
@@ -154,12 +205,17 @@ export default function ReservationQrViewPage() {
             weight_kg: rl.weight_kg ? Number(rl.weight_kg) : null,
             is_scrap: Boolean(rl.is_scrap),
             scrap_reason: rl.scrap_reason || null,
+            line_notes: rl.line_notes || null,
             custom_price_override: Boolean(rl.is_scrap),
             source_reservation_line_id: rl.id,
           };
         }),
       });
-      await approveSalesInvoice(invRes.invoiceId);
+      if (!invRes.success) throw new Error(invRes.message);
+      const approveRes = await approveSalesInvoice(invRes.invoiceId);
+      if (!approveRes.success) {
+        throw new Error(approveRes.error || "تم إنشاء الفاتورة كمسودة ولكن تعذر اعتمادها.");
+      }
       alert(`تم إصدار واعتماد فاتورة البيع ${invRes.invoiceNumber} وخصم المحجوز من المخزن بنجاح!`);
       router.push(`/sales/${invRes.invoiceId}`);
     } catch (err: any) {
@@ -183,7 +239,7 @@ export default function ReservationQrViewPage() {
         proofUrl = path;
       }
       const method = paymentMethods.find((m) => m.id === payMethodId);
-      await createReceiptVoucherAction({
+      const recRes = await createReceiptVoucherAction({
         organization_id: reservation.organization_id,
         cashbox_id: method?.cashbox_id || cashboxes[0]?.id,
         customer_id: reservation.customer_id,
@@ -198,6 +254,10 @@ export default function ReservationQrViewPage() {
         previously_paid_snapshot: Number(reservation.paid_amount),
         notes: `دفعة سداد على الحجز ${reservation.reservation_number}`,
       });
+      if (!recRes.success) {
+        alert(recRes.message);
+        return;
+      }
       setShowPayModal(false);
       await loadReservation();
     } catch (err: any) {
@@ -248,8 +308,8 @@ export default function ReservationQrViewPage() {
 
   const qrUrl =
     typeof window !== "undefined"
-      ? `${window.location.origin}/reservations/${reservation.qr_token}`
-      : `/reservations/${reservation.qr_token}`;
+      ? `https://construction-store-erp.vercel.app/reservations/${reservation.qr_token}`
+      : `https://construction-store-erp.vercel.app/reservations/${reservation.qr_token}`;
 
   return (
     <div className="min-h-screen bg-gray-100 p-4 md:p-8 print:p-0 print:bg-white text-gray-900">
@@ -272,6 +332,39 @@ export default function ReservationQrViewPage() {
                 <CheckCircle2 className="w-4 h-4" />
                 <span>تحويل لفاتورة بيع (صرف من المخزن)</span>
               </Button>
+              <Button
+                size="sm"
+                variant="outline"
+                disabled={busy}
+                onClick={() => {
+                  setEditWarehouseId(reservation.warehouse_id || "");
+                  setEditSubCustomerId(reservation.sub_customer_id || "");
+                  setEditResDate(reservation.reservation_date || "");
+                  setEditExpiryDate(reservation.expiry_date || "");
+                  setEditDiscount(Number(reservation.discount_amount || 0));
+                  setEditFreight(Number(reservation.freight_charge || 0));
+                  setEditNotes(reservation.notes || "");
+                  setEditError("");
+                  setEditLines((reservation.lines || []).map((l: any) => ({
+                    key: l.id,
+                    product_id: l.product_id,
+                    product_size_id: l.product_size_id || "",
+                    size_label_snap: l.size_label_snap || "",
+                    entered_quantity: Number(l.entered_quantity),
+                    entered_unit_id: l.entered_unit_id,
+                    conversion_factor: Number(l.conversion_factor || 1),
+                    unit_price: Number(l.unit_price_snap),
+                    line_discount: Number(l.line_discount || 0),
+                    weight_kg: l.weight_kg ? String(l.weight_kg) : "",
+                    weight_tons: l.weight_kg ? String(kgToTons(Number(l.weight_kg))) : "",
+                    line_notes: l.line_notes || "",
+                    is_scrap: Boolean(l.is_scrap),
+                  })));
+                  setShowEditModal(true);
+                }}
+              >
+                <span>تعديل الحجز</span>
+              </Button>
               <Button size="sm" variant="dark" onClick={() => setShowPayModal(true)}>
                 <Wallet className="w-4 h-4" />
                 <span>سداد دفعة</span>
@@ -280,12 +373,11 @@ export default function ReservationQrViewPage() {
                 size="sm"
                 variant="destructive"
                 disabled={busy}
-                onClick={async () => {
-                  const r = prompt("سبب إلغاء الحجز:");
-                  if (r) {
-                    await cancelReservationAction({ reservationId: reservation.id, reason: r, refundMode: "NONE" });
-                    await loadReservation();
-                  }
+                onClick={() => {
+                  setCancelReason("");
+                  setCancelError("");
+                  setCancelRefundMode(Number(reservation.paid_amount || 0) > 0 ? "CREDIT_CUSTOMER" : "NONE");
+                  setShowCancelModal(true);
                 }}
               >
                 <XCircle className="w-4 h-4" />
@@ -330,7 +422,7 @@ export default function ReservationQrViewPage() {
               <BookmarkCheck className="w-4 h-4" />
               <span>إيصال حجز كميات (لا يخصم من المخزون إلا عند الصرف بفاتورة)</span>
             </div>
-            <h1 className="text-xl font-black">شركه شديد لتجارة مواد البناء</h1>
+            <h1 className="text-xl font-black">شركة شديد لتجارة مواد البناء</h1>
             <p className="text-xs text-gray-500 mt-1">
               العميل: <strong>{reservation.customer?.name_ar}</strong>
               {reservation.sub_customer?.name_ar ? ` (المستلم: ${reservation.sub_customer.name_ar})` : ""}
@@ -360,7 +452,13 @@ export default function ReservationQrViewPage() {
                 <tr key={l.id}>
                   <td className="p-2.5 font-bold">
                     {l.product_name_snap}
-                    {l.bars_count ? <span className="block text-[10px] text-gray-500">{l.bars_count} سيخ / {l.weight_kg} كجم</span> : null}
+                    {l.size_label_snap && <span className="block text-[10px] text-blue-700">المقاس: {l.size_label_snap}</span>}
+                    {l.line_notes && <span className="block text-[10px] text-gray-500">ملاحظة: {l.line_notes}</span>}
+                    {l.bars_count || l.weight_kg ? (
+                      <span className="block text-[10px] text-gray-500">
+                        {l.bars_count ? `${l.bars_count} سيخ` : ""}{l.bars_count && l.weight_kg ? " / " : ""}{l.weight_kg ? `${l.weight_kg} كجم (${kgToTons(Number(l.weight_kg))} طن)` : ""}
+                      </span>
+                    ) : null}
                   </td>
                   <td className="p-2.5 text-center">{l.entered_quantity} {l.unit?.name_ar}</td>
                   <td className="p-2.5 text-center text-emerald-700 font-bold">{l.fulfilled_base_qty || 0}</td>
@@ -390,13 +488,274 @@ export default function ReservationQrViewPage() {
         </div>
       </div>
 
+      {showEditModal && (
+        <div className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4 print:hidden">
+          <form
+            onSubmit={async (e) => {
+              e.preventDefault();
+              setBusy(true);
+              setEditError("");
+              const res = await editReservationAction({
+                reservation_id: reservation.id,
+                warehouse_id: editWarehouseId,
+                sub_customer_id: editSubCustomerId || null,
+                reservation_date: editResDate,
+                expiry_date: editExpiryDate || null,
+                discount_amount: editDiscount,
+                freight_charge: editFreight,
+                notes: editNotes,
+                lines: editLines.map((l) => ({
+                  product_id: l.product_id,
+                  product_size_id: l.product_size_id || null,
+                  size_label_snap: l.size_label_snap || null,
+                  entered_quantity: Number(l.entered_quantity),
+                  entered_unit_id: l.entered_unit_id,
+                  conversion_factor: Number(l.conversion_factor || 1),
+                  base_quantity: Number((l.entered_quantity * (l.conversion_factor || 1)).toFixed(3)),
+                  unit_price: Number(l.unit_price),
+                  line_discount: Number(l.line_discount || 0),
+                  weight_kg: l.weight_kg ? Number(l.weight_kg) : null,
+                  line_notes: l.line_notes || null,
+                  is_scrap: Boolean(l.is_scrap),
+                })),
+              });
+              setBusy(false);
+              if (!res.success) {
+                setEditError(res.message);
+                return;
+              }
+              setShowEditModal(false);
+              await loadReservation();
+            }}
+            className="bg-white rounded-2xl p-6 max-w-4xl w-full max-h-[90vh] overflow-y-auto space-y-4 text-xs shadow-2xl"
+          >
+            <div className="flex justify-between items-center border-b pb-3">
+              <h3 className="font-extrabold text-base">تعديل بيانات الحجز — {reservation.reservation_number}</h3>
+              <button type="button" onClick={() => setShowEditModal(false)}><XCircle className="w-5 h-5" /></button>
+            </div>
+            {editError && <p role="alert" className="rounded-lg border border-rose-200 bg-rose-50 p-3 font-bold text-rose-800">{editError}</p>}
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+              <div>
+                <label className="block font-bold mb-1">المخزن</label>
+                <select value={editWarehouseId} onChange={(e) => setEditWarehouseId(e.target.value)} className="w-full h-9 px-2 border rounded-lg font-bold">
+                  {warehouses.map((w) => <option key={w.id} value={w.id}>{w.name_ar}</option>)}
+                </select>
+              </div>
+              <div>
+                <label className="block font-bold mb-1">الحساب الفرعي</label>
+                <select value={editSubCustomerId} onChange={(e) => setEditSubCustomerId(e.target.value)} className="w-full h-9 px-2 border rounded-lg font-bold">
+                  <option value="">بدون حساب فرعي</option>
+                  {subCustomers.map((sc) => <option key={sc.id} value={sc.id}>{sc.name_ar}</option>)}
+                </select>
+              </div>
+              <div>
+                <label className="block font-bold mb-1">تاريخ الحجز</label>
+                <input type="date" value={editResDate} onChange={(e) => setEditResDate(e.target.value)} className="w-full h-9 px-2 border rounded-lg font-bold" />
+              </div>
+              <div>
+                <label className="block font-bold mb-1">تاريخ الانتهاء</label>
+                <input type="date" value={editExpiryDate} onChange={(e) => setEditExpiryDate(e.target.value)} className="w-full h-9 px-2 border rounded-lg font-bold" />
+              </div>
+            </div>
+
+            <div className="space-y-2 border-t pt-3">
+              <div className="flex justify-between items-center">
+                <strong className="text-sm">بنود الحجز</strong>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="soft"
+                  onClick={() => {
+                    const p = products[0];
+                    if (!p) return;
+                    const firstSz = productSizes.find((s) => s.product_id === p.id);
+                    setEditLines((prev) => [...prev, {
+                      key: `new-${Date.now()}`,
+                      product_id: p.id,
+                      product_size_id: firstSz?.id || "",
+                      size_label_snap: firstSz?.size_label || "",
+                      entered_quantity: 1,
+                      entered_unit_id: p.base_unit_id,
+                      conversion_factor: 1,
+                      unit_price: Number(p.current_sale_price || 0),
+                      line_discount: 0,
+                      weight_kg: "",
+                      weight_tons: "",
+                      line_notes: "",
+                      is_scrap: false,
+                    }]);
+                  }}
+                >
+                  إضافة بند
+                </Button>
+              </div>
+              {editLines.map((l) => {
+                const lineSizes = productSizes.filter((s) => s.product_id === l.product_id);
+                return (
+                  <div key={l.key} className="grid grid-cols-2 sm:grid-cols-7 gap-2 p-2.5 bg-gray-50 rounded-xl border items-end">
+                    <div className="sm:col-span-2">
+                      <label className="block text-[10px] font-bold mb-1">الصنف</label>
+                      <select
+                        value={l.product_id}
+                        onChange={(e) => {
+                          const p = products.find((x) => x.id === e.target.value);
+                          const sz = productSizes.find((s) => s.product_id === e.target.value);
+                          setEditLines((prev) => prev.map((r) => r.key === l.key ? { ...r, product_id: e.target.value, product_size_id: sz?.id || "", size_label_snap: sz?.size_label || "", entered_unit_id: p?.base_unit_id || r.entered_unit_id, unit_price: Number(p?.current_sale_price || 0) } : r));
+                        }}
+                        className="w-full h-8 px-2 bg-white border rounded font-bold"
+                      >
+                        {products.map((p) => <option key={p.id} value={p.id}>{p.name_ar}</option>)}
+                      </select>
+                    </div>
+                    <div>
+                      <label className="block text-[10px] font-bold mb-1">الكمية</label>
+                      <NumericInput step="0.001" min="0.001" value={l.entered_quantity} onChange={(e) => setEditLines((prev) => prev.map((r) => r.key === l.key ? { ...r, entered_quantity: Number(e.target.value) } : r))} className="w-full h-8 px-2 bg-white border rounded font-bold text-center" />
+                    </div>
+                    <div>
+                      <label className="block text-[10px] font-bold mb-1">طن ⇄ كجم</label>
+                      <div className="grid grid-cols-2 gap-1">
+                        <NumericInput step="0.001" placeholder="طن" value={l.weight_tons || ""} onChange={(e) => { const t = e.target.value; setEditLines((prev) => prev.map((r) => r.key === l.key ? { ...r, weight_tons: t, weight_kg: t ? String(tonsToKg(Number(t))) : "" } : r)); }} className="w-full h-8 px-1 bg-white border rounded text-center" />
+                        <NumericInput step="1" placeholder="كجم" value={l.weight_kg || ""} onChange={(e) => { const k = e.target.value; setEditLines((prev) => prev.map((r) => r.key === l.key ? { ...r, weight_kg: k, weight_tons: k ? String(kgToTons(Number(k))) : "" } : r)); }} className="w-full h-8 px-1 bg-white border rounded text-center" />
+                      </div>
+                    </div>
+                    <div>
+                      <label className="block text-[10px] font-bold mb-1">السعر</label>
+                      <NumericInput step="0.5" value={l.unit_price} onChange={(e) => setEditLines((prev) => prev.map((r) => r.key === l.key ? { ...r, unit_price: Number(e.target.value) } : r))} className="w-full h-8 px-2 bg-white border rounded font-bold text-center" />
+                    </div>
+                    <div>
+                      <label className="block text-[10px] font-bold mb-1">المقاس</label>
+                      <select value={l.product_size_id} onChange={(e) => { const sz = lineSizes.find((s) => s.id === e.target.value); setEditLines((prev) => prev.map((r) => r.key === l.key ? { ...r, product_size_id: e.target.value, size_label_snap: sz?.size_label || "" } : r)); }} className="w-full h-8 px-2 bg-white border rounded font-bold">
+                        <option value="">-</option>
+                        {lineSizes.map((s) => <option key={s.id} value={s.id}>{s.size_label}</option>)}
+                      </select>
+                    </div>
+                    <div>
+                      <label className="block text-[10px] font-bold mb-1">ملاحظات</label>
+                      <input type="text" value={l.line_notes} onChange={(e) => setEditLines((prev) => prev.map((r) => r.key === l.key ? { ...r, line_notes: e.target.value } : r))} className="w-full h-8 px-2 bg-white border rounded" />
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 border-t pt-3">
+              <div>
+                <label className="block font-bold mb-1">الخصم</label>
+                <NumericInput min="0" value={editDiscount} onChange={(e) => setEditDiscount(Number(e.target.value))} className="w-full h-9 px-2 border rounded-lg font-bold" />
+              </div>
+              <div>
+                <label className="block font-bold mb-1">النولون والمشال</label>
+                <NumericInput min="0" value={editFreight} onChange={(e) => setEditFreight(Number(e.target.value))} className="w-full h-9 px-2 border rounded-lg font-bold" />
+              </div>
+              <div>
+                <label className="block font-bold mb-1">ملاحظات الحجز</label>
+                <input type="text" value={editNotes} onChange={(e) => setEditNotes(e.target.value)} className="w-full h-9 px-2 border rounded-lg" />
+              </div>
+            </div>
+
+            <div className="flex justify-end gap-2 pt-2">
+              <Button type="button" variant="outline" onClick={() => setShowEditModal(false)}>إلغاء</Button>
+              <Button type="submit" disabled={busy}>{busy ? "جاري الحفظ..." : "حفظ تعديل الحجز"}</Button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {showCancelModal && (
+        <div className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4 print:hidden">
+          <form
+            onSubmit={async (e) => {
+              e.preventDefault();
+              setBusy(true);
+              setCancelError("");
+              const res = await cancelReservationAction({
+                reservationId: reservation.id,
+                reason: cancelReason,
+                refundMode: cancelRefundMode,
+                cashboxId: cancelRefundMode === "REFUND_CASH" ? cancelCashboxId || null : null,
+              });
+              setBusy(false);
+              if (!res.success) {
+                setCancelError(res.message);
+                return;
+              }
+              setShowCancelModal(false);
+              await loadReservation();
+            }}
+            className="bg-white rounded-2xl p-6 max-w-md w-full space-y-4 text-xs shadow-2xl"
+          >
+            <h3 className="font-extrabold text-base text-rose-800">إلغاء الحجز {reservation.reservation_number}</h3>
+            {cancelError && <p role="alert" className="rounded-lg border border-rose-200 bg-rose-50 p-2.5 font-bold text-rose-800">{cancelError}</p>}
+            {Number(reservation.paid_amount || 0) > 0 && (
+              <div className="space-y-2 rounded-xl border bg-amber-50 p-3">
+                <p className="font-bold text-amber-900">توجد دفعة مسجلة على الحجز: {formatCurrency(Number(reservation.paid_amount))}</p>
+                <label className="block font-bold">كيف تُسوّى الدفعة المدفوعة؟</label>
+                <select value={cancelRefundMode} onChange={(e) => setCancelRefundMode(e.target.value as any)} className="w-full h-9 px-2 bg-white border rounded-lg font-bold">
+                  <option value="CREDIT_CUSTOMER">إبقاء المبلغ كرصيد دائن للعميل</option>
+                  <option value="REFUND_CASH">رد المبلغ نقداً/بنكياً من الخزينة</option>
+                </select>
+                {cancelRefundMode === "REFUND_CASH" && (
+                  <>
+                    <select value={cancelCashboxId} onChange={(e) => setCancelCashboxId(e.target.value)} className="w-full h-9 px-2 bg-white border rounded-lg font-bold">
+                      {cashboxes.map((b) => {
+                        const bal = Number(b.current_balance || 0);
+                        const disabled = bal <= 0;
+                        return (
+                          <option key={b.id} value={b.id} disabled={disabled}>
+                            {b.name_ar} ({formatCurrency(bal)}){disabled ? " — غير متاح للصرف" : ""}
+                          </option>
+                        );
+                      })}
+                    </select>
+                    {(() => {
+                      const sel = cashboxes.find((b) => b.id === cancelCashboxId);
+                      const avail = Number(sel?.current_balance || 0);
+                      const paid = Number(reservation.paid_amount || 0);
+                      if (!sel || (avail > 0 && paid <= avail)) return null;
+                      return (
+                        <p role="alert" className="rounded-lg border border-rose-300 bg-rose-50 px-2.5 py-1.5 text-[11px] font-bold text-rose-800">
+                          رصيد «{sel.name_ar}» المتاح ({formatCurrency(avail)}) لا يكفي لرد عربون الحجز ({formatCurrency(paid)}).
+                        </p>
+                      );
+                    })()}
+                  </>
+                )}
+              </div>
+            )}
+            <div>
+              <label className="block font-bold mb-1">سبب الإلغاء *</label>
+              <textarea required minLength={3} rows={3} value={cancelReason} onChange={(e) => setCancelReason(e.target.value)} className="w-full p-2.5 border rounded-lg" placeholder="اكتب سبب إلغاء الحجز..." />
+            </div>
+            <div className="flex justify-end gap-2">
+              <Button type="button" variant="outline" onClick={() => setShowCancelModal(false)}>تراجع</Button>
+              <Button
+                type="submit"
+                variant="destructive"
+                disabled={
+                  busy ||
+                  (Number(reservation.paid_amount || 0) > 0 &&
+                    cancelRefundMode === "REFUND_CASH" &&
+                    (() => {
+                      const sel = cashboxes.find((b) => b.id === cancelCashboxId);
+                      const avail = Number(sel?.current_balance || 0);
+                      return !sel || avail <= 0 || Number(reservation.paid_amount || 0) > avail;
+                    })())
+                }
+              >
+                {busy ? "جاري الإلغاء..." : "تأكيد إلغاء الحجز"}
+              </Button>
+            </div>
+          </form>
+        </div>
+      )}
+
       {showPayModal && (
         <div className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4 print:hidden">
           <form onSubmit={handlePayInstallment} className="bg-white rounded-2xl p-6 max-w-md w-full space-y-4">
             <h3 className="font-extrabold text-base">تسجيل دفعة جزئية أو كلية للحجز</h3>
             <div>
               <label className="block text-xs font-bold mb-1">المبلغ</label>
-              <input type="number" step="0.01" required value={payAmount} onChange={(e) => setPayAmount(Number(e.target.value))} className="w-full h-10 px-3 border rounded-lg font-extrabold" />
+              <NumericInput step="0.01" required value={payAmount} onChange={(e) => setPayAmount(Number(e.target.value))} className="w-full h-10 px-3 border rounded-lg font-extrabold" />
             </div>
             <div>
               <label className="block text-xs font-bold mb-1">طريقة الدفع</label>

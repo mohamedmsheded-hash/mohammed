@@ -570,7 +570,7 @@ CREATE TABLE expenses (
     created_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 
--- Cash Sessions (الورديات وإغلاق الخزينة اليومي والمطابقة)
+-- Cash Sessions (historical cashbox close and reconciliation records)
 CREATE TABLE cash_sessions (
     id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     organization_id UUID NOT NULL REFERENCES organizations(id) ON DELETE RESTRICT,

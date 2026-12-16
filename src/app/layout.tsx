@@ -1,10 +1,24 @@
-import type { Metadata } from "next";
+import type { Metadata, Viewport } from "next";
+import { RealtimeProvider } from "@/components/realtime/realtime-provider";
+import { PwaRegister } from "@/components/pwa/pwa-register";
+import { ShellProvider } from "@/components/layout/shell-context";
 import "./globals.css";
 
 export const metadata: Metadata = {
-  title: "شركه شديد لتجارة مواد البناء — منظومة الإدارة المتكاملة",
+  title: "شركة شديد لتجارة مواد البناء — منظومة الإدارة المتكاملة",
   description: "نظام شامل ومتكامل لإدارة مخازن مواد البناء، المبيعات، المشتريات، وتكلفة المخزون والحسابات",
   manifest: "/manifest.json",
+  icons: {
+    icon: [
+      { url: "/icons/app-icon-192.png", sizes: "192x192", type: "image/png" },
+      { url: "/icons/app-icon-512.png", sizes: "512x512", type: "image/png" },
+    ],
+  },
+  appleWebApp: { capable: true, statusBarStyle: "default", title: "شركة شديد ERP" },
+};
+
+export const viewport: Viewport = {
+  themeColor: "#e97825",
 };
 
 export default function RootLayout({
@@ -23,7 +37,10 @@ export default function RootLayout({
         />
       </head>
       <body className="bg-background text-foreground min-h-screen antialiased">
-        {children}
+        <PwaRegister />
+        <RealtimeProvider>
+          <ShellProvider>{children}</ShellProvider>
+        </RealtimeProvider>
       </body>
     </html>
   );

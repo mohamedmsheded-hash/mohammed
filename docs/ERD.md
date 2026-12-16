@@ -138,12 +138,11 @@ erDiagram
    * الحقول: إثبات استلام النقدية أو التحويل وربطه بفاتورة العميل لتخفيض مديونيته.
 4. **`payments` & `payment_allocations` (سندات الصرف وسداد الموردين):**
    * الحقول: إثبات صرف مستحقات الموردين أو المصروفات التشغيلية.
-5. **`cash_sessions` (الورديات وإغلاق الخزينة اليومي):**
-   * الحقول: `id`, `cashbox_id`, `opened_by`, `opened_at`, `opening_cash`, `closed_by`, `closed_at`, `expected_cash`, `actual_cash_counted`, `variance_amount`, `notes`.
 
 ---
 
 ### 2.7 التوصيل والخدمات اللوجستية (Logistics & Delivery)
+
 1. **`vehicles` & `drivers` (الأسطول والسائقون):**
    * الحقول: أرقام اللوحات، الحمولة القصوى بالأطنان، اسم السائق، الهاتف، الرخصة.
 2. **`delivery_orders` & `delivery_order_lines` (أوامر التوصيل والتسليم بالموقع):**
@@ -152,6 +151,7 @@ erDiagram
 ---
 
 ### 2.8 الأمان والتدقيق ومركز Excel (Audit, System & Excel)
+
 1. **`audit_logs` (سجل النشاط والتدقيق الأمني):**
    * الحقول: `id`, `organization_id`, `user_id`, `action` (INSERT, UPDATE, APPROVE, REVERSE, LOGIN, EXPORT), `entity_name`, `entity_id`, `old_values` (JSONB), `new_values` (JSONB), `ip_address`, `created_at`.
 2. **`import_jobs` & `import_job_rows` (محرك استيراد Excel الموثوق):**

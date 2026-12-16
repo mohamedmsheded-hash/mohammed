@@ -33,7 +33,7 @@ export function formatInvoiceWhatsAppMessage(params: {
   qrLink?: string;
 }): string {
   const lines = [
-    `*${params.orgName || "شركه شديد لتجارة مواد البناء"}*`,
+    `*${params.orgName || "شركة شديد لتجارة مواد البناء"}*`,
     `📄 *${params.docTypeLabel} رقم:* ${params.docNumber}`,
     `👤 *العميل:* ${params.customerName}`,
     `📅 *التاريخ:* ${params.date}`,

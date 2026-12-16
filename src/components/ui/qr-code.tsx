@@ -13,7 +13,7 @@ interface QrCodeSvgProps {
 export function QrCodeSvg({ value, size = 140, className = "", title }: QrCodeSvgProps) {
   const matrix = useMemo(() => generateQrMatrix(value || "SHADEED-ERP"), [value]);
   const n = matrix.length;
-  const quiet = 2;
+  const quiet = 4;
   const total = n + quiet * 2;
 
   return (

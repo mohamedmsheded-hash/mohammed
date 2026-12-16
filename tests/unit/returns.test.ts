@@ -1,6 +1,19 @@
 import { describe, it, expect } from "vitest";
+import { getSalesReturnDatabaseErrorMessage } from "@/lib/sales-return-errors";
 
 describe("Sales Returns & Scrap Warehouse Invariants", () => {
+  it("shows an Arabic message when the unique return-number constraint rejects an insert", () => {
+    const message = getSalesReturnDatabaseErrorMessage({
+      code: "23505",
+      message: "duplicate key value violates unique constraint \"uq_sales_return_num\"",
+      details: "Key (organization_id, return_number) already exists.",
+    });
+
+    expect(message).toMatch(/[\u0600-\u06FF]/);
+    expect(message).not.toContain("duplicate key");
+    expect(message).toContain("تعارض رقم المستند");
+  });
+
   it("preserves historical unit cost on return and ignores today's market price", () => {
     // Original Sale Snapshot
     const originalLine = {

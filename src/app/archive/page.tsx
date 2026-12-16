@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
 import {
   Archive,
   Search,
@@ -24,6 +24,7 @@ import { AppShell } from "@/components/layout/app-shell";
 import { StatCard } from "@/components/ui/stat-card";
 import { Button } from "@/components/ui/button";
 import { formatCurrency, formatDate } from "@/lib/utils";
+import { createClient } from "@/lib/supabase/client";
 
 interface ArchivedDocument {
   id: string;
@@ -53,116 +54,62 @@ interface ArchivedDocument {
   }>;
 }
 
-const archivedRecords: ArchivedDocument[] = [
-  {
-    id: "arc-001",
-    doc_number: "INV-2026-0042",
-    doc_type: "SALES_INVOICE",
-    fiscal_year: 2026,
-    doc_date: "2026-11-21",
-    party_name: "شركة المعمار الحديث للمقاولات",
-    total_amount: 428500,
-    cogs_locked: 412000,
-    status: "APPROVED_AND_LOCKED",
-    sha256_hash: "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
-    attachments_count: 2,
-    timeline: [
-      {
-        title: "إنشاء مسودة الفاتورة",
-        timestamp: "2026-11-21 09:30:15",
-        user: "سارة حسن (كاشير)",
-        description: "تسجيل كميات وأسعار البيع المتفق عليها بخصم معتمد 0%",
-      },
-      {
-        title: "اعتماد الفاتورة وتثبيت التكلفة الفعلية",
-        timestamp: "2026-11-21 09:32:00",
-        user: "أحمد عبد الله (مدير الحسابات)",
-        description: "خصم الكميات من أقدم رصيد متوفر بالمستودع وتثبيت تكلفة البضاعة بمبلغ 412,000 ج.م وتسجيل أثر مديونية العميل",
-      },
-      {
-        title: "إصدار أمر التوصيل وجدولة الشاحنة",
-        timestamp: "2026-11-21 10:15:00",
-        user: "محمود إبراهيم (أمين مخزن)",
-        description: "إصدار DEL-2026-0089 وتخصيص الشاحنة مرسيدس أكتروس ط س ر 7841 بقيادة محمد رجب",
-      },
-      {
-        title: "التسليم بالموقع وإثبات التسليم (POD)",
-        timestamp: "2026-11-21 12:45:00",
-        user: "النظام (عبر السائق)",
-        description: "تسليم البضاعة لموقع كمبوند زهرة العاصمة وإرفاق توقيع المهندس مصطفى",
-      },
-    ],
-    lines: [
-      {
-        product_name: "حديد تسليح عز 10 مم مشرشر أطوال",
-        quantity: 10,
-        unit: "طن",
-        unit_price: 42500,
-        unit_cost: 41200,
-        total: 425000,
-      },
-    ],
-  },
-  {
-    id: "arc-002",
-    doc_number: "RCPT-2026-0031",
-    doc_type: "PURCHASE_RECEIPT",
-    fiscal_year: 2026,
-    doc_date: "2026-11-20",
-    party_name: "شركة السويدي للأسمنت وبطائن العزل",
-    total_amount: 130000,
-    cogs_locked: 130000,
-    status: "APPROVED_AND_LOCKED",
-    sha256_hash: "8f434346648f6b96df89dda901c5176b10a6d83961dd3c1ac88b59b2dc327aa4",
-    attachments_count: 3,
-    timeline: [
-      {
-        title: "وصول الشاحنة ووزن ميزان البسكول",
-        timestamp: "2026-11-20 07:10:00",
-        user: "خالد صابر (أمين مخزن)",
-        description: "وزن قائم 65.500 طن، وزن فارغ 15.500 طن، صافي 50.000 طن (1000 شيكارة)",
-      },
-      {
-        title: "توزيع النولون والعتالة واعتماد التوريد",
-        timestamp: "2026-11-20 08:00:00",
-        user: "أحمد عبد الله (مدير الحسابات)",
-        description: "تحميل نولون 5,000 ج.م وتسجيل رصيد وارد جديد بتكلفة 130 ج.م للشيكارة",
-      },
-    ],
-    lines: [
-      {
-        product_name: "أسمنت السويدي مقاوم 42.5",
-        quantity: 1000,
-        unit: "شيكارة",
-        unit_price: 125,
-        unit_cost: 130,
-        total: 130000,
-      },
-    ],
-  },
-];
-
 export default function ArchivePage() {
   const [searchTerm, setSearchTerm] = useState("");
-  const [yearFilter, setYearFilter] = useState("2026");
+  const [fromDate, setFromDate] = useState(() => {
+    const date = new Date();
+    date.setMonth(date.getMonth() - 1);
+    return date.toISOString().slice(0, 10);
+  });
+  const [toDate, setToDate] = useState(() => new Date().toISOString().slice(0, 10));
   const [typeFilter, setTypeFilter] = useState("ALL");
   const [selectedDoc, setSelectedDoc] = useState<ArchivedDocument | null>(null);
+  const [archivedRecords, setArchivedRecords] = useState<ArchivedDocument[]>([]);
+  const [loading, setLoading] = useState(false);
+  const [loadError, setLoadError] = useState("");
+
+  useEffect(() => {
+    void (async () => {
+      setLoading(true);
+      setLoadError("");
+      const supabase = createClient();
+      try {
+        const [invoices, receipts, deliveries, returns] = await Promise.all([
+          supabase.from("sales_invoices").select("id,invoice_number,invoice_date,status,total_amount,paid_amount,customer_name_snap").gte("invoice_date", fromDate).lte("invoice_date", toDate).order("invoice_date", { ascending: false }).limit(200),
+          supabase.from("goods_receipts").select("id,receipt_number,receipt_date,notes").gte("receipt_date", fromDate).lte("receipt_date", toDate).order("receipt_date", { ascending: false }).limit(100),
+          supabase.from("delivery_orders").select("id,delivery_number,created_at,delivered_at,status,proof_of_delivery_url").gte("created_at", `${fromDate}T00:00:00.000Z`).lte("created_at", `${toDate}T23:59:59.999Z`).order("created_at", { ascending: false }).limit(100),
+          supabase.from("sales_returns").select("id,return_number,return_date,total_refund_amount,reason").gte("return_date", fromDate).lte("return_date", toDate).order("return_date", { ascending: false }).limit(100),
+        ]);
+
+        const docs: ArchivedDocument[] = [
+          ...(invoices.data || []).map((row: any) => ({ id: row.id, doc_number: row.invoice_number, doc_type: "SALES_INVOICE" as const, fiscal_year: Number(row.invoice_date?.slice(0, 4)), doc_date: row.invoice_date, party_name: row.customer_name_snap || "نقدي", total_amount: Number(row.total_amount || 0), cogs_locked: 0, status: row.status, sha256_hash: row.id, attachments_count: 0, timeline: [], lines: [] })),
+          ...(receipts.data || []).map((row: any) => ({ id: row.id, doc_number: row.receipt_number, doc_type: "PURCHASE_RECEIPT" as const, fiscal_year: Number(row.receipt_date?.slice(0, 4)), doc_date: row.receipt_date, party_name: "مورد", total_amount: 0, cogs_locked: 0, status: "RECEIVED", sha256_hash: row.id, attachments_count: 0, timeline: [], lines: [] })),
+          ...(deliveries.data || []).map((row: any) => ({ id: row.id, doc_number: row.delivery_number, doc_type: "DELIVERY_POD" as const, fiscal_year: Number((row.delivered_at || row.created_at || "2026").slice(0, 4)), doc_date: row.delivered_at?.slice(0, 10) || toDate, party_name: "عميل", total_amount: 0, cogs_locked: 0, status: row.status, sha256_hash: row.id, attachments_count: row.proof_of_delivery_url ? 1 : 0, timeline: [], lines: [] })),
+          ...(returns.data || []).map((row: any) => ({ id: row.id, doc_number: row.return_number, doc_type: "SALES_RETURN" as const, fiscal_year: Number(row.return_date?.slice(0, 4)), doc_date: row.return_date, party_name: "عميل", total_amount: Number(row.total_refund_amount || 0), cogs_locked: 0, status: "APPROVED", sha256_hash: row.id, attachments_count: 0, timeline: [], lines: [] })),
+        ];
+        setArchivedRecords(docs.sort((a, b) => b.doc_date.localeCompare(a.doc_date)));
+      } catch (error) {
+        setLoadError(error instanceof Error ? error.message : "تعذر تحميل الأرشيف للفترة المحددة");
+      } finally {
+        setLoading(false);
+      }
+    })();
+  }, [fromDate, toDate]);
 
   const filteredDocs = archivedRecords.filter((d) => {
     const matchesSearch =
       d.doc_number.toLowerCase().includes(searchTerm.toLowerCase()) ||
       d.party_name.includes(searchTerm) ||
       d.sha256_hash.includes(searchTerm);
-    const matchesYear = yearFilter === "ALL" || d.fiscal_year.toString() === yearFilter;
     const matchesType = typeFilter === "ALL" || d.doc_type === typeFilter;
-    return matchesSearch && matchesYear && matchesType;
+    return matchesSearch && matchesType;
   });
 
   return (
     <AppShell
       breadcrumbs={[
         { label: "الرئيسية", href: "/" },
-        { label: "الأرشيف التاريخي لـ 10 سنوات" },
+        { label: "الأرشيف" },
       ]}
     >
       <div className="space-y-6">
@@ -171,35 +118,13 @@ export default function ArchivePage() {
           <div>
             <h1 className="text-2xl font-bold text-gray-900 flex items-center gap-2">
               <Archive className="w-7 h-7 text-primary" />
-              الأرشيف التاريخي الرقمي المقفل (سجل حفظ لـ 10 سنوات)
+              الأرشيف
             </h1>
-            <p className="text-sm text-gray-500 mt-1">
-              استرجاع كامل لمستندات المعاملات القديمة، المرفقات الموقعة، التايم لاين، وبصمات التحقق الرقمي SHA-256
-            </p>
           </div>
 
-          <Button
-            variant="outline"
-            onClick={() => alert("جاري تصدير الحزمة الأرشيفية الموثقة للسنة المالية...")}
-            className="flex items-center gap-1.5 text-xs"
-          >
-            <Download className="w-4 h-4 text-primary" />
-            <span>تصدير حزمة الأرشيف الشاملة (ZIP)</span>
-          </Button>
+          <span className="text-xs text-muted font-bold">يتم تحميل الفترة المحددة فقط - حد أقصى 200 فاتورة و100 مستند لكل نوع</span>
         </div>
-
-        {/* Invariant Banner */}
-        <div className="bg-slate-900 text-slate-100 p-4 rounded-xl flex items-start gap-3 border border-slate-800 shadow-md">
-          <ShieldCheck className="w-6 h-6 text-emerald-400 shrink-0 mt-0.5" />
-          <div className="text-xs space-y-1">
-            <span className="font-bold text-sm text-white">
-              أرشيف تاريخي دائم غير قابل للتعديل أو الحذف:
-            </span>
-            <p className="text-slate-300 leading-relaxed">
-              جميع الفواتير وأذونات الصرف والاستلام المعتمدة يتم حفظها تلقائياً مع بصمة تأكيد مشفرة وبياناتها التاريخية والمرفقات ومسار حركتها الكامل، لضمان حفظ حقوق المنشأة ومطابقة السجلات الضريبية.
-            </p>
-          </div>
-        </div>
+        {loadError && <p role="alert" className="rounded-lg border border-red-200 bg-red-50 p-3 text-xs font-bold text-red-800">{loadError}</p>}
 
         {/* Search & Filters */}
         <div className="bg-white p-4 rounded-xl border border-gray-200 shadow-xs flex flex-col md:flex-row items-center justify-between gap-4">
@@ -207,7 +132,7 @@ export default function ArchivePage() {
             <Search className="w-4 h-4 text-gray-400 absolute right-3 top-1/2 -translate-y-1/2" />
             <input
               type="text"
-              placeholder="بحث برقم المستند، اسم العميل أو المورد، أو بصمة التجزئة SHA-256..."
+              placeholder="ابحث برقم المستند أو اسم العميل أو المورد..."
               value={searchTerm}
               onChange={(e) => setSearchTerm(e.target.value)}
               className="w-full pr-9 pl-4 py-2 border border-gray-300 rounded-lg text-sm focus:outline-hidden focus:border-primary focus:ring-1 focus:ring-primary"
@@ -215,16 +140,12 @@ export default function ArchivePage() {
           </div>
 
           <div className="flex items-center gap-2 w-full md:w-auto">
-            <select
-              value={yearFilter}
-              onChange={(e) => setYearFilter(e.target.value)}
-              className="border border-gray-300 rounded-lg px-3 py-2 text-xs font-semibold focus:outline-hidden focus:border-primary bg-white"
-            >
-              <option value="ALL">جميع السنوات المالية</option>
-              <option value="2026">السنة المالية 2026</option>
-              <option value="2025">السنة المالية 2025</option>
-              <option value="2024">السنة المالية 2024</option>
-            </select>
+            <label className="text-[11px] text-gray-600 font-bold">من
+              <input type="date" value={fromDate} onChange={(e) => setFromDate(e.target.value)} className="block mt-1 border border-gray-300 rounded-lg px-3 py-2 text-xs bg-white" />
+            </label>
+            <label className="text-[11px] text-gray-600 font-bold">إلى
+              <input type="date" value={toDate} onChange={(e) => setToDate(e.target.value)} className="block mt-1 border border-gray-300 rounded-lg px-3 py-2 text-xs bg-white" />
+            </label>
 
             <select
               value={typeFilter}
@@ -234,7 +155,7 @@ export default function ArchivePage() {
               <option value="ALL">جميع أنواع المستندات</option>
               <option value="SALES_INVOICE">فاتورة مبيعات</option>
               <option value="PURCHASE_RECEIPT">إذن استلام مشتريات</option>
-              <option value="DELIVERY_POD">إثبات تسليم (POD)</option>
+              <option value="DELIVERY_POD">سجل تسليم</option>
               <option value="SALES_RETURN">مرتجع مبيعات</option>
             </select>
           </div>
@@ -247,16 +168,18 @@ export default function ArchivePage() {
               <thead className="bg-gray-50 border-b border-gray-200 text-gray-600 font-semibold">
                 <tr>
                   <th className="py-3 px-4">رقم المستند والنوع</th>
-                  <th className="py-3 px-4">الطرف الثاني (العميل / المورد)</th>
+                  <th className="py-3 px-4">العميل أو المورد</th>
                   <th className="py-3 px-4">تاريخ المستند</th>
                   <th className="py-3 px-4">القيمة الإجمالية</th>
-                  <th className="py-3 px-4">التكلفة التاريخية المقفلة</th>
-                  <th className="py-3 px-4">المرفقات والوثائق</th>
-                  <th className="py-3 px-4">بصمة التحقق (SHA-256)</th>
-                  <th className="py-3 px-4">عرض السجل</th>
+                  <th className="py-3 px-4">تكلفة البضاعة وقتها</th>
+                  <th className="py-3 px-4">الملفات المرفقة</th>
+                  <th className="py-3 px-4">كود التحقق</th>
+                  <th className="py-3 px-4">التفاصيل</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-gray-100">
+                {loading && <tr><td colSpan={8} className="py-10 text-center text-gray-500">جاري تحميل المستندات للفترة المحددة...</td></tr>}
+                {!loading && filteredDocs.length === 0 && <tr><td colSpan={8} className="py-10 text-center text-gray-500">لا توجد مستندات في الفترة المحددة</td></tr>}
                 {filteredDocs.map((doc) => (
                   <tr key={doc.id} className="hover:bg-gray-50/70 transition-colors">
                     <td className="py-3.5 px-4 font-mono">
@@ -320,13 +243,13 @@ export default function ArchivePage() {
                 </div>
                 <div>
                   <h3 className="font-bold text-gray-900 text-lg flex items-center gap-2">
-                    <span>مستند أرشيفي مقفل: {selectedDoc.doc_number}</span>
+                    <span>مستند محفوظ: {selectedDoc.doc_number}</span>
                     <span className="text-xs bg-emerald-100 text-emerald-800 px-2.5 py-0.5 rounded-full font-bold">
-                      مقفل نهائياً
+                      مش قابل للتعديل
                     </span>
                   </h3>
                   <span className="text-xs text-gray-500 font-mono">
-                    SHA-256: {selectedDoc.sha256_hash}
+                    كود التحقق: {selectedDoc.sha256_hash}
                   </span>
                 </div>
               </div>
@@ -342,7 +265,7 @@ export default function ArchivePage() {
               {/* Meta Grid */}
               <div className="grid grid-cols-2 sm:grid-cols-4 gap-4 bg-gray-50 p-4 rounded-xl border border-gray-200 text-xs">
                 <div>
-                  <span className="text-gray-500 block">الطرف المعني:</span>
+                  <span className="text-gray-500 block">العميل أو المورد:</span>
                   <span className="font-bold text-gray-900 text-sm mt-0.5 block">
                     {selectedDoc.party_name}
                   </span>
@@ -370,7 +293,7 @@ export default function ArchivePage() {
               {/* Items Breakdown */}
               <div>
                 <h4 className="text-xs font-bold text-gray-700 uppercase tracking-wider mb-2">
-                  بنود المستند المحفوظة لحظة الاعتماد
+                  تفاصيل الفاتورة وقت اعتمادها
                 </h4>
                 <div className="border border-gray-200 rounded-lg overflow-hidden">
                   <table className="w-full text-right text-xs">
@@ -379,7 +302,7 @@ export default function ArchivePage() {
                         <th className="py-2.5 px-3">الصنف</th>
                         <th className="py-2.5 px-3">الكمية المسجلة</th>
                         <th className="py-2.5 px-3">سعر الوحدة</th>
-                        <th className="py-2.5 px-3">تكلفة الوحدة المحسوبة</th>
+                        <th className="py-2.5 px-3">تكلفة الوحدة وقتها</th>
                         <th className="py-2.5 px-3">الإجمالي</th>
                       </tr>
                     </thead>
@@ -409,7 +332,7 @@ export default function ArchivePage() {
               {/* Event Timeline */}
               <div>
                 <h4 className="text-xs font-bold text-gray-700 uppercase tracking-wider mb-3">
-                  سجل الأحداث الكامل للوثيقة (Full Audit Event Timeline)
+                  كل التغييرات اللي حصلت على المستند
                 </h4>
                 <div className="space-y-4 relative pr-4 border-r-2 border-orange-200 mr-2">
                   {selectedDoc.timeline.map((evt, idx) => (
@@ -437,7 +360,7 @@ export default function ArchivePage() {
               {/* Actions Footer */}
               <div className="flex items-center justify-between pt-4 border-t border-gray-100">
                 <span className="text-xs text-gray-400 font-mono">
-                  معرف الأرشيف: {selectedDoc.id}
+                  رقم الأرشيف: {selectedDoc.id}
                 </span>
 
                 <div className="flex items-center gap-2">
@@ -450,11 +373,16 @@ export default function ArchivePage() {
                     <span>طباعة المستند التاريخي</span>
                   </Button>
                   <Button
-                    onClick={() => alert("جاري تنزيل نسخة PDF الموقعة إلكترونياً...")}
+                    onClick={() => {
+                      const previousTitle = document.title;
+                      document.title = `أرشيف_${selectedDoc.id}`;
+                      window.addEventListener("afterprint", () => { document.title = previousTitle; }, { once: true });
+                      window.print();
+                    }}
                     className="bg-primary hover:bg-primary-hover text-white flex items-center gap-1.5 text-xs"
                   >
                     <Download className="w-4 h-4" />
-                    <span>تحميل نسخة أرشيفية موثقة (PDF)</span>
+                    <span>طباعة / حفظ PDF</span>
                   </Button>
                 </div>
               </div>

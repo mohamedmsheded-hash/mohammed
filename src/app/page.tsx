@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useEffect, useState } from "react";
+import React from "react";
 import Link from "next/link";
 import {
   TrendingUp,
@@ -17,78 +17,163 @@ import {
 } from "lucide-react";
 import { AppShell } from "@/components/layout/app-shell";
 import { StatCard } from "@/components/ui/stat-card";
-import { Button } from "@/components/ui/button";
+import { buttonVariants } from "@/components/ui/button";
 import { StatusBadge } from "@/components/ui/status-badge";
 import { formatCurrency, formatDate } from "@/lib/utils";
+import { aggregateDailyNetSales, toLocalDateString } from "@/lib/daily-sales";
 import { createClient } from "@/lib/supabase/client";
+import { useInstantQuery } from "@/lib/cache/use-instant-query";
+import { useShell } from "@/components/layout/shell-context";
+import { canAccessPath } from "@/lib/auth/permissions";
+
+interface DashboardSnapshot {
+  todaySalesTotal: number;
+  todaySalesCount: number;
+  activeReservationsCount: number;
+  cashTotal: number;
+  pendingTransfers: number;
+  overLimitCustomers: number;
+  recentInvoices: any[];
+  lowStockProducts: any[];
+}
 
 export default function DashboardPage() {
-  const [loading, setLoading] = useState(true);
-  const [todaySalesTotal, setTodaySalesTotal] = useState(0);
-  const [todaySalesCount, setTodaySalesCount] = useState(0);
-  const [activeReservationsCount, setActiveReservationsCount] = useState(0);
-  const [cashTotal, setCashTotal] = useState(0);
-  const [pendingTransfers, setPendingTransfers] = useState(0);
-  const [overLimitCustomers, setOverLimitCustomers] = useState(0);
-  const [recentInvoices, setRecentInvoices] = useState<any[]>([]);
-  const [lowStockProducts, setLowStockProducts] = useState<any[]>([]);
-
-  useEffect(() => {
-    const loadDashboard = async () => {
-      setLoading(true);
+  const { userAccess, accessLoaded } = useShell();
+  const canAccess = (href: string) =>
+    Boolean(accessLoaded && userAccess && canAccessPath(userAccess.roleCode, userAccess.permissions, href));
+  const { data, loading } = useInstantQuery<DashboardSnapshot>({
+    key: "page:dashboard",
+    tables: ["sales_invoices", "sales_returns", "reservations", "cashboxes", "receipts", "customers", "products", "stock_balances"],
+    initialData: {
+      todaySalesTotal: 0,
+      todaySalesCount: 0,
+      activeReservationsCount: 0,
+      cashTotal: 0,
+      pendingTransfers: 0,
+      overLimitCustomers: 0,
+      recentInvoices: [],
+      lowStockProducts: [],
+    },
+    fetcher: async () => {
       const supabase = createClient();
-      const today = new Date().toISOString().slice(0, 10);
+      const today = toLocalDateString();
+      const pageSize = 500;
+
+      const loadTodayInvoices = async () => {
+        const rows: any[] = [];
+        for (let offset = 0; ; offset += pageSize) {
+          const { data, error } = await supabase
+            .from("sales_invoices")
+            .select("invoice_date,status,total_amount")
+            .eq("invoice_date", today)
+            .eq("status", "APPROVED")
+            .range(offset, offset + pageSize - 1);
+          if (error) return { data: null, error };
+          rows.push(...(data || []));
+          if ((data || []).length < pageSize) return { data: rows, error: null };
+        }
+      };
+
+      const loadSalesReturns = async () => {
+        const rows: any[] = [];
+        for (let offset = 0; ; offset += pageSize) {
+          const { data, error } = await supabase
+            .from("sales_returns")
+            .select("return_date,total_refund_amount,status,original_invoice:sales_invoices(invoice_date)")
+            .range(offset, offset + pageSize - 1);
+          if (error) return { data: null, error };
+          rows.push(...(data || []));
+          if ((data || []).length < pageSize) return { data: rows, error: null };
+        }
+      };
 
       const [
         { data: invs },
+        { data: todayInvs },
+        { data: todayReturns },
         { data: res },
         { data: boxes },
         { data: pendingRecs },
         { data: custs },
         { data: prods },
-        { data: movs },
+        { data: balances },
+        { data: activeWhs },
       ] = await Promise.all([
         supabase
           .from("sales_invoices")
           .select("id,invoice_number,invoice_date,total_amount,status,customer:customers!sales_invoices_customer_id_fkey(name_ar)")
           .order("created_at", { ascending: false })
           .limit(8),
-        supabase.from("reservations").select("id").in("status", ["RESERVED", "PARTIAL_DELIVERY"]),
+        loadTodayInvoices(),
+        loadSalesReturns(),
+        supabase.from("reservations").select("id,reservation_lines(product_id,base_quantity,fulfilled_base_qty)").in("status", ["RESERVED", "PARTIAL_DELIVERY"]),
         supabase.from("cashboxes").select("current_balance").eq("is_active", true),
         supabase.from("receipts").select("id").eq("verification_status", "PENDING_REVIEW"),
         supabase.from("customers").select("id,current_balance,credit_limit").is("parent_customer_id", null),
         supabase.from("products").select("id,name_ar,min_reorder_qty,unit:units(name_ar)").eq("is_active", true),
-        supabase.from("stock_movements").select("product_id,quantity"),
+        supabase.from("stock_balances").select("warehouse_id,product_id,balance"),
+        supabase.from("warehouses").select("id,is_scrap_yard").eq("is_active", true),
       ]);
 
-      const todayInvs = (invs || []).filter((i: any) => i.invoice_date === today && i.status !== "CANCELLED");
-      setTodaySalesCount(todayInvs.length);
-      setTodaySalesTotal(todayInvs.reduce((s: number, i: any) => s + Number(i.total_amount || 0), 0));
-      setRecentInvoices(invs || []);
-
-      setActiveReservationsCount((res || []).length);
-      setCashTotal((boxes || []).reduce((s: number, b: any) => s + Number(b.current_balance || 0), 0));
-      setPendingTransfers((pendingRecs || []).length);
-      setOverLimitCustomers(
-        (custs || []).filter((c: any) => Number(c.credit_limit || 0) > 0 && Number(c.current_balance || 0) > Number(c.credit_limit || 0)).length
-      );
-
+      const mappedTodayReturns = (todayReturns || []).map((salesReturn: any) => ({
+        return_date: salesReturn.return_date,
+        original_invoice_date: Array.isArray(salesReturn.original_invoice)
+          ? salesReturn.original_invoice[0]?.invoice_date
+          : salesReturn.original_invoice?.invoice_date,
+        total_refund_amount: salesReturn.total_refund_amount,
+        status: salesReturn.status,
+      }));
+      const todaySales = aggregateDailyNetSales(todayInvs || [], mappedTodayReturns).get(today) || {
+        invoiceCount: 0,
+        grossSalesTotal: 0,
+        returnsTotal: 0,
+        netSalesTotal: 0,
+      };
+      const nonScrapWhIds = new Set((activeWhs || []).filter((w: any) => !w.is_scrap_yard).map((w: any) => w.id));
       const stockByProd = new Map<string, number>();
-      (movs || []).forEach((m: any) => {
-        stockByProd.set(m.product_id, (stockByProd.get(m.product_id) || 0) + Number(m.quantity || 0));
+      (balances || []).forEach((b: any) => {
+        if (!nonScrapWhIds.has(b.warehouse_id)) return;
+        stockByProd.set(b.product_id, (stockByProd.get(b.product_id) || 0) + Number(b.balance || 0));
       });
-      setLowStockProducts(
-        (prods || [])
-          .map((p: any) => ({ ...p, qty: stockByProd.get(p.id) || 0 }))
-          .filter((p: any) => p.qty <= Number(p.min_reorder_qty || 0))
-          .slice(0, 6)
-      );
+      const reservedByProd = new Map<string, number>();
+      (res || []).forEach((r: any) => {
+        (r.reservation_lines || []).forEach((rl: any) => {
+          const rem = Math.max(0, Number(rl.base_quantity || 0) - Number(rl.fulfilled_base_qty || 0));
+          reservedByProd.set(rl.product_id, (reservedByProd.get(rl.product_id) || 0) + rem);
+        });
+      });
 
-      setLoading(false);
-    };
+      return {
+        todaySalesCount: todaySales.invoiceCount,
+        todaySalesTotal: todaySales.netSalesTotal,
+        recentInvoices: invs || [],
+        activeReservationsCount: (res || []).length,
+        cashTotal: (boxes || []).reduce((s: number, b: any) => s + Number(b.current_balance || 0), 0),
+        pendingTransfers: (pendingRecs || []).length,
+        overLimitCustomers: (custs || []).filter(
+          (c: any) => Number(c.credit_limit || 0) > 0 && Number(c.current_balance || 0) > Number(c.credit_limit || 0)
+        ).length,
+        lowStockProducts: (prods || [])
+          .map((p: any) => ({
+            ...p,
+            qty: Number(((stockByProd.get(p.id) || 0) - (reservedByProd.get(p.id) || 0)).toFixed(3)),
+          }))
+          .filter((p: any) => Number(p.min_reorder_qty || 0) > 0 && p.qty <= Number(p.min_reorder_qty || 0))
+          .slice(0, 6),
+      };
+    },
+  });
 
-    void loadDashboard();
-  }, []);
+  const {
+    todaySalesTotal,
+    todaySalesCount,
+    activeReservationsCount,
+    cashTotal,
+    pendingTransfers,
+    overLimitCustomers,
+    recentInvoices,
+    lowStockProducts,
+  } = data;
 
   return (
     <AppShell title="لوحة التحكم الرئيسية" breadcrumb="الرئيسية">
@@ -103,39 +188,39 @@ export default function DashboardPage() {
             </p>
           </div>
           <div className="flex items-center gap-2 flex-wrap">
-            <Link href="/sales/new">
-              <Button variant="default">
+            {canAccess("/sales/new") && (
+              <Link href="/sales/new" className={buttonVariants({ variant: "default" })}>
                 <PlusCircle className="w-4 h-4" />
                 <span>فاتورة بيع أو حجز جديد</span>
-              </Button>
-            </Link>
-            <Link href="/reports">
-              <Button variant="dark">
+              </Link>
+            )}
+            {canAccess("/reports") && (
+              <Link href="/reports" className={buttonVariants({ variant: "dark" })}>
                 <Calendar className="w-4 h-4" />
                 <span>التقارير والجرد والتقويم</span>
-              </Button>
-            </Link>
-            <Link href="/purchases/new">
-              <Button variant="secondary">
+              </Link>
+            )}
+            {canAccess("/purchases/new") && (
+              <Link href="/purchases/new" className={buttonVariants({ variant: "secondary" })}>
                 <ShoppingCart className="w-4 h-4" />
                 <span>استلام مشتريات</span>
-              </Button>
-            </Link>
-            <Link href="/excel">
-              <Button variant="soft">
+              </Link>
+            )}
+            {canAccess("/excel") && (
+              <Link href="/excel" className={buttonVariants({ variant: "soft" })}>
                 <FileSpreadsheet className="w-4 h-4" />
                 <span>مركز Excel</span>
-              </Button>
-            </Link>
+              </Link>
+            )}
           </div>
         </div>
 
         {/* Live KPIs */}
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
           <StatCard
-            title="مبيعات اليوم المسجلة"
+            title="صافي مبيعات اليوم بعد المرتجعات"
             value={loading ? "..." : formatCurrency(todaySalesTotal)}
-            subtitle={`${todaySalesCount} فاتورة اليوم`}
+            subtitle={`${todaySalesCount} فاتورة معتمدة اليوم`}
             icon={<TrendingUp className="w-5 h-5 text-status-green" />}
           />
           <StatCard
@@ -152,8 +237,8 @@ export default function DashboardPage() {
           />
           <StatCard
             title="تنبيهات تحتاج انتباهك"
-            value={loading ? "..." : `${pendingTransfers + overLimitCustomers} تنبيه`}
-            subtitle={`${pendingTransfers} تحويل للمراجعة | ${overLimitCustomers} عميل متجاوز`}
+            value={loading ? "..." : `${pendingTransfers + overLimitCustomers + lowStockProducts.length} تنبيه`}
+            subtitle={`${pendingTransfers} تحويل | ${overLimitCustomers} متجاوز | ${lowStockProducts.length} نواقص مخزون`}
             icon={<AlertTriangle className="w-5 h-5 text-status-amber" />}
           />
         </div>
@@ -164,19 +249,11 @@ export default function DashboardPage() {
               <Clock className="w-4 h-4 text-amber-600" />
               <span>يوجد {pendingTransfers} إيصال تحويل مصور بانتظار المراجعة والاعتماد من الخزينة</span>
             </div>
-            <Link href="/finance">
-              <Button size="sm" variant="default">مراجعة الآن</Button>
+            <Link href="/finance" className={buttonVariants({ size: "sm", variant: "default" })}>
+              مراجعة الآن
             </Link>
           </div>
         )}
-
-        <div className="p-3.5 bg-brand-soft border border-[#ffe2ce] rounded-card flex items-start gap-3">
-          <ShieldCheck className="w-5 h-5 text-brand flex-shrink-0 mt-0.5" />
-          <div className="text-xs text-[#8c400d] leading-relaxed">
-            <strong className="font-extrabold text-[#743409] block mb-0.5">نظام الضوابط المحاسبية المفعّل:</strong>
-            المنتجات المحجوزة تظهر منفصلة ولا تخصم من المخزن إلا عند إصدار فاتورة بيع، وأي تعديل على الفواتير يحفظ نسخة قبل وبعد التعديل في سجل المراقبة تلقائياً.
-          </div>
-        </div>
 
         <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
           <div className="lg:col-span-2 bg-surface border border-border rounded-card p-5 shadow-card">
@@ -184,11 +261,9 @@ export default function DashboardPage() {
               <div>
                 <h2 className="text-sm font-extrabold">أحدث الفواتير المسجلة على Supabase</h2>
               </div>
-              <Link href="/sales">
-                <Button variant="ghost" size="sm" className="text-brand text-xs">
-                  <span>عرض الكل</span>
-                  <ArrowUpRight className="w-3.5 h-3.5 mr-1" />
-                </Button>
+              <Link href="/sales" className={buttonVariants({ variant: "ghost", size: "sm", className: "text-brand text-xs" })}>
+                <span>عرض الكل</span>
+                <ArrowUpRight className="w-3.5 h-3.5 mr-1" />
               </Link>
             </div>
             <div className="overflow-x-auto">
@@ -203,7 +278,9 @@ export default function DashboardPage() {
                   </tr>
                 </thead>
                 <tbody className="divide-y">
-                  {recentInvoices.length === 0 ? (
+                  {loading ? (
+                    <tr><td colSpan={5} className="py-6 text-center text-muted">جاري تحميل أحدث الفواتير...</td></tr>
+                  ) : recentInvoices.length === 0 ? (
                     <tr><td colSpan={5} className="py-6 text-center text-muted">لا توجد فواتير مسجلة بعد — ابدأ بإصدار أول فاتورة!</td></tr>
                   ) : recentInvoices.map((inv) => (
                     <tr key={inv.id} className="hover:bg-gray-50">
@@ -215,7 +292,7 @@ export default function DashboardPage() {
                       <td className="py-2.5 font-black">{formatCurrency(Number(inv.total_amount))}</td>
                       <td className="py-2.5">
                         <StatusBadge variant={inv.status === "APPROVED" ? "green" : inv.status === "CANCELLED" ? "red" : "amber"}>
-                          {inv.status}
+                          {inv.status === "APPROVED" ? "معتمدة" : inv.status === "COMPLETED" ? "مكتملة" : inv.status === "DRAFT" ? "مسودة" : inv.status === "CANCELLED" ? "ملغاة" : "غير معروفة"}
                         </StatusBadge>
                       </td>
                     </tr>
@@ -227,7 +304,9 @@ export default function DashboardPage() {
 
           <div className="bg-surface border border-border rounded-card p-5 shadow-card space-y-3">
             <h2 className="text-sm font-extrabold border-b pb-2">نواقص حد الطلب بالمخازن</h2>
-            {lowStockProducts.length === 0 ? (
+            {loading ? (
+              <p className="text-xs text-muted">جاري فحص أرصدة المخزون...</p>
+            ) : lowStockProducts.length === 0 ? (
               <p className="text-xs text-emerald-700 font-bold">كل الأصناف فوق الحد الأدنى أو بانتظار التوريد.</p>
             ) : lowStockProducts.map((p) => (
               <div key={p.id} className="p-2.5 bg-amber-50/70 border border-amber-200 rounded-lg flex justify-between text-xs">
