@@ -139,11 +139,12 @@ export default function PurchasesPage() {
       r.items_summary.includes(searchQuery)
   );
   const currentMonth = new Date().toISOString().slice(0, 7);
-  const monthReceipts = receipts.filter((receipt) => receipt.receipt_date.slice(0, 7) === currentMonth);
+  const activeReceipts = receipts.filter((receipt) => receipt.status !== "CANCELLED");
+  const monthReceipts = activeReceipts.filter((receipt) => receipt.receipt_date.slice(0, 7) === currentMonth);
   const totalBaseCost = monthReceipts.reduce((sum, receipt) => sum + receipt.base_cost, 0);
-  const totalFreight = receipts.reduce((sum, receipt) => sum + receipt.freight_expense, 0);
-  const totalUnloading = receipts.reduce((sum, receipt) => sum + receipt.unloading_expense, 0);
-  const totalTons = receipts.reduce((sum, receipt) => sum + receipt.net_weight_kg, 0) / 1000;
+  const totalFreight = activeReceipts.reduce((sum, receipt) => sum + receipt.freight_expense, 0);
+  const totalUnloading = activeReceipts.reduce((sum, receipt) => sum + receipt.unloading_expense, 0);
+  const totalTons = activeReceipts.reduce((sum, receipt) => sum + receipt.net_weight_kg, 0) / 1000;
 
   return (
     <AppShell title="المشتريات والاستلام" breadcrumb="المشتريات">

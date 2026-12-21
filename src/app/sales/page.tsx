@@ -81,6 +81,12 @@ export default function SalesPage() {
   const [cancelInvoiceReasonError, setCancelInvoiceReasonError] = useState("");
   const [cancelInvoiceActionError, setCancelInvoiceActionError] = useState("");
   const [cancelInvoiceLoading, setCancelInvoiceLoading] = useState(false);
+  const [cancelResTarget, setCancelResTarget] = useState<ReservationRow | null>(null);
+  const [cancelResReason, setCancelResReason] = useState("");
+  const [cancelResRefundCash, setCancelResRefundCash] = useState(false);
+  const [cancelResReasonError, setCancelResReasonError] = useState("");
+  const [cancelResActionError, setCancelResActionError] = useState("");
+  const [cancelResLoading, setCancelResLoading] = useState(false);
   const [fromDate, setFromDate] = useState(() => {
     const date = new Date();
     date.setDate(date.getDate() - 89);
@@ -168,7 +174,7 @@ export default function SalesPage() {
             returned_amount: retInfo.total,
             net_total_amount: Math.max(0, origTotal - retInfo.total),
             paid_amount: paid,
-            remaining_balance: Math.max(0, origTotal - paid - retInfo.creditTotal),
+            remaining_balance: inv.status === "CANCELLED" ? 0 : Math.max(0, origTotal - paid - retInfo.creditTotal),
             payment_type: inv.payment_type,
             status: inv.status,
             is_direct_dropship: Boolean(inv.is_direct_dropship),
@@ -184,7 +190,7 @@ export default function SalesPage() {
           warehouse_name: r.warehouses?.name_ar || "-",
           total_amount: Number(r.total_amount || 0),
           paid_amount: Number(r.paid_amount || 0),
-          remaining_amount: Number(r.remaining_amount || 0),
+          remaining_amount: r.status === "CANCELLED" ? 0 : Number(r.remaining_amount || 0),
           status: r.status,
         })),
       };
@@ -270,25 +276,46 @@ export default function SalesPage() {
     }
   };
 
-  const handleCancelReservation = async (r: ReservationRow) => {
-    const reason = prompt(`اكتب سبب إلغاء الحجز ${r.reservation_number}:`);
-    if (!reason || reason.trim().length < 3) return;
-    let refundMode: "CREDIT_CUSTOMER" | "REFUND_CASH" | "NONE" = "NONE";
-    if (r.paid_amount > 0) {
-      const refundCash = confirm(
-        `الحجز مدفوع عليه عربون بقيمة ${formatCurrency(r.paid_amount)}.\nاضغط "موافق" لرد المبلغ نقداً للعميل من الخزينة.\nأو اضغط "إلغاء" للإبقاء على المبلغ كرصيد دائن للعميل.`
-      );
-      refundMode = refundCash ? "REFUND_CASH" : "CREDIT_CUSTOMER";
+  const handleCancelReservation = (r: ReservationRow) => {
+    setCancelResTarget(r);
+    setCancelResReason("");
+    setCancelResRefundCash(false);
+    setCancelResReasonError("");
+    setCancelResActionError("");
+  };
+
+  const submitCancelReservation = async (event: React.FormEvent) => {
+    event.preventDefault();
+    if (!cancelResTarget) return;
+    const trimmedReason = cancelResReason.trim();
+    if (trimmedReason.length < 3) {
+      setCancelResReasonError("أدخل سبب إلغاء الحجز في ثلاثة أحرف على الأقل.");
+      return;
     }
-    setBusyId(r.id);
+    const refundMode: "CREDIT_CUSTOMER" | "REFUND_CASH" | "NONE" =
+      cancelResTarget.paid_amount > 0
+        ? (cancelResRefundCash ? "REFUND_CASH" : "CREDIT_CUSTOMER")
+        : "NONE";
+    setBusyId(cancelResTarget.id);
+    setCancelResLoading(true);
+    setCancelResActionError("");
     try {
-      const res = await cancelReservationAction({ reservationId: r.id, reason: reason.trim(), refundMode });
-      if (!res.success) throw new Error(res.message);
-      await loadData();
-    } catch (e: any) {
-      alert(e.message || "تعذر إلغاء الحجز.");
+      const res = await cancelReservationAction({
+        reservationId: cancelResTarget.id,
+        reason: trimmedReason,
+        refundMode,
+      });
+      if (!res.success) {
+        setCancelResActionError(res.message);
+        return;
+      }
+      await loadData(true);
+      setCancelResTarget(null);
+    } catch (error) {
+      setCancelResActionError(error instanceof Error ? error.message : "تعذر إلغاء الحجز.");
     } finally {
       setBusyId(null);
+      setCancelResLoading(false);
     }
   };
 
@@ -323,10 +350,10 @@ export default function SalesPage() {
 
         {/* KPIs */}
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-          <StatCard title="إجمالي المبيعات المعتمدة" value={formatCurrency(totalSalesApproved)} icon={<Receipt className="w-5 h-5 text-brand" />} />
-          <StatCard title="أرصدة آجلة مستحقة" value={formatCurrency(totalReceivables)} icon={<Clock className="w-5 h-5 text-status-amber" />} />
-          <StatCard title="حجوزات العملاء النشطة" value={reservations.filter((r) => ["RESERVED", "PARTIAL_DELIVERY"].includes(r.status)).length} icon={<BookmarkCheck className="w-5 h-5 text-blue-600" />} />
-          <StatCard title="فواتير مسودة بانتظار الاعتماد" value={invoices.filter((i) => i.status === "DRAFT").length} icon={<ShieldCheck className="w-5 h-5 text-status-green" />} />
+          <StatCard title="إجمالي المبيعات المعتمدة" value={formatCurrency(totalSalesApproved)} icon={<Receipt className="w-5 h-5 text-brand" />} onClick={() => { setActiveMainTab("INVOICES"); setActiveFilter("APPROVED"); }} />
+          <StatCard title="أرصدة آجلة مستحقة" value={formatCurrency(totalReceivables)} icon={<Clock className="w-5 h-5 text-status-amber" />} href="/customers" />
+          <StatCard title="حجوزات العملاء النشطة" value={reservations.filter((r) => ["RESERVED", "PARTIAL_DELIVERY"].includes(r.status)).length} icon={<BookmarkCheck className="w-5 h-5 text-blue-600" />} onClick={() => setActiveMainTab("RESERVATIONS")} />
+          <StatCard title="فواتير مسودة بانتظار الاعتماد" value={invoices.filter((i) => i.status === "DRAFT").length} icon={<ShieldCheck className="w-5 h-5 text-status-green" />} onClick={() => { setActiveMainTab("INVOICES"); setActiveFilter("DRAFT"); }} />
         </div>
 
         {/* Main Tabs */}
@@ -858,6 +885,63 @@ export default function SalesPage() {
               <Button type="button" variant="outline" disabled={cancelInvoiceLoading} onClick={() => setCancelInvoiceTarget(null)}>رجوع</Button>
               <Button type="submit" variant="destructive" disabled={cancelInvoiceLoading}>
                 {cancelInvoiceLoading ? "جارٍ الإلغاء..." : "تأكيد الإلغاء"}
+              </Button>
+            </div>
+          </form>
+        </PanelDialog>
+      )}
+      {cancelResTarget && (
+        <PanelDialog
+          ariaLabel={`إلغاء الحجز ${cancelResTarget.reservation_number}`}
+          initialFocusSelector="#reservation-cancel-reason"
+          onClose={() => {
+            setCancelResTarget(null);
+            setCancelResReasonError("");
+            setCancelResActionError("");
+          }}
+          panelClassName="contents"
+        >
+          <form
+            onSubmit={submitCancelReservation}
+            noValidate
+            className="flex max-h-[calc(100dvh-2rem)] w-full max-w-md flex-col overflow-hidden rounded-xl border border-border bg-white shadow-2xl"
+          >
+            <div className="min-h-0 overflow-y-auto p-5">
+              <h2 className="text-base font-extrabold">إلغاء الحجز {cancelResTarget.reservation_number}</h2>
+              <p className="mt-2 text-xs text-muted">سيتم حفظ سبب الإلغاء وتحديث حالة الحجز فوراً.</p>
+              <label htmlFor="reservation-cancel-reason" className="mt-4 block text-xs font-bold">سبب الإلغاء *</label>
+              <textarea
+                id="reservation-cancel-reason"
+                required
+                minLength={3}
+                rows={4}
+                value={cancelResReason}
+                onChange={(event) => {
+                  setCancelResReason(event.target.value);
+                  setCancelResReasonError("");
+                }}
+                aria-invalid={Boolean(cancelResReasonError)}
+                className="mt-1 w-full rounded-lg border border-border p-3 text-sm"
+              />
+              <p className="mt-1 text-[11px] text-muted">أدخل ثلاثة أحرف على الأقل لسبب الإلغاء.</p>
+              {cancelResReasonError && <p role="alert" className="mt-2 text-xs font-bold text-rose-800">{cancelResReasonError}</p>}
+              {cancelResTarget.paid_amount > 0 && (
+                <label className="mt-4 flex items-start gap-2 rounded-lg border border-border bg-gray-50 p-3 text-xs font-semibold">
+                  <input
+                    type="checkbox"
+                    checked={cancelResRefundCash}
+                    onChange={(event) => setCancelResRefundCash(event.target.checked)}
+                    className="mt-0.5"
+                  />
+                  <span>رد العربون ({formatCurrency(cancelResTarget.paid_amount)}) نقداً من الخزينة. اتركه دون تحديد لإضافة المبلغ إلى رصيد العميل الدائن.</span>
+                </label>
+              )}
+              {cancelResActionError && <p role="alert" className="mt-3 rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs font-bold text-rose-800">{cancelResActionError}</p>}
+            </div>
+            <div className="sticky bottom-0 flex justify-end gap-2 border-t border-border bg-white p-4">
+              <Button type="button" variant="outline" disabled={cancelResLoading} onClick={() => setCancelResTarget(null)}>رجوع</Button>
+              <Button type="submit" variant="destructive" disabled={cancelResLoading}>
+                {cancelResLoading ? "جارٍ الإلغاء..." : "تأكيد إلغاء الحجز"}
               </Button>
             </div>
           </form>

@@ -20,6 +20,7 @@ import { StatCard } from "@/components/ui/stat-card";
 import { Button } from "@/components/ui/button";
 import { NumericInput } from "@/components/ui/numeric-input";
 import { formatCurrency, formatUnitLabel } from "@/lib/utils";
+import { computeLowStockAlerts } from "@/lib/low-stock";
 import { createClient } from "@/lib/supabase/client";
 import { useRealtimeRefresh } from "@/lib/supabase/realtime";
 import { kgToTons, tonsToKg } from "@/lib/weight-conversion";
@@ -56,6 +57,8 @@ export default function InventoryPage() {
   const [products, setProducts] = useState<any[]>([]);
   const [unitsList, setUnitsList] = useState<any[]>([]);
   const [productSizes, setProductSizes] = useState<any[]>([]);
+  const [rawBalances, setRawBalances] = useState<any[]>([]);
+  const [rawReservations, setRawReservations] = useState<any[]>([]);
   const [sizeRows, setSizeRows] = useState<Array<{
     productId: string;
     productName: string;
@@ -126,6 +129,8 @@ export default function InventoryPage() {
     setProducts(prods || []);
     setUnitsList(units || []);
     setProductSizes(szs || []);
+    setRawBalances(balances || []);
+    setRawReservations(resData || []);
     if (whs?.[0]) {
       setTrSourceWh((prev) => (whs.some((w: any) => w.id === prev) ? prev : whs[0].id));
       setAdjWh((prev) => (whs.some((w: any) => w.id === prev) ? prev : whs[0].id));
@@ -142,40 +147,78 @@ export default function InventoryPage() {
 
     const unitMap = new Map((units || []).map((u: any) => [u.id, u]));
     const whMap = new Map((whs || []).map((w: any) => [w.id, w.name_ar]));
+    const physicalMap = new Map<string, number>();
+    (balances || []).forEach((m: any) => {
+      const k = `${m.warehouse_id}::${m.product_id}`;
+      physicalMap.set(k, Number(m.balance || 0));
+    });
+
     const sizeWhMap = new Map<string, Map<string, number>>();
+    const totalSizedInProdWh = new Map<string, number>();
     (sizeMovs || []).forEach((m: any) => {
       if (!m.product_size_id || !whMap.has(m.warehouse_id)) return;
       if (!sizeWhMap.has(m.product_size_id)) sizeWhMap.set(m.product_size_id, new Map());
       const wm = sizeWhMap.get(m.product_size_id)!;
-      wm.set(m.warehouse_id, (wm.get(m.warehouse_id) || 0) + Number(m.quantity || 0));
+      const q = Number(m.quantity || 0);
+      wm.set(m.warehouse_id, (wm.get(m.warehouse_id) || 0) + q);
+      const pwKey = `${m.warehouse_id}::${m.product_id}`;
+      totalSizedInProdWh.set(pwKey, (totalSizedInProdWh.get(pwKey) || 0) + q);
     });
-    const compiledSizes = (szs || []).map((sz: any) => {
+
+    const compiledSizes: typeof sizeRows = [];
+    const productsWithSizes = new Set((szs || []).map((sz: any) => sz.product_id));
+
+    (szs || []).forEach((sz: any) => {
       const prod = (prods || []).find((p: any) => p.id === sz.product_id);
-      if (!prod) return null;
+      if (!prod) return;
       const u = unitMap.get(prod.base_unit_id);
       const wm = sizeWhMap.get(sz.id) || new Map<string, number>();
       const breakdown = Array.from(wm.entries())
         .map(([wid, qty]) => ({ warehouseId: wid, warehouseName: whMap.get(wid) || "مخزن", qty: Number(qty.toFixed(3)) }))
         .filter((b) => b.qty !== 0);
-      return {
+      const reconciledTotal = Number(breakdown.reduce((s, b) => s + b.qty, 0).toFixed(3));
+      if (whs.length === 0) return;
+      compiledSizes.push({
         productId: prod.id,
         productName: prod.name_ar,
         productCode: prod.code,
         sizeId: sz.id,
         sizeLabel: sz.size_label,
         unitLabel: formatUnitLabel(u?.code || "", u?.name_ar || "وحدة"),
-        totalStockQty: Number(Number(sz.stock_qty || 0).toFixed(3)),
+        totalStockQty: reconciledTotal,
         warehouseBreakdown: breakdown,
-      };
-    }).filter(Boolean) as typeof sizeRows;
+      });
+    });
+
+    // Add per-warehouse unallocated balance rows so sum of sizes + unallocated ALWAYS reconciles with stock_balances
+    productsWithSizes.forEach((productId) => {
+      const prod = (prods || []).find((p: any) => p.id === productId);
+      if (!prod) return;
+      const u = unitMap.get(prod.base_unit_id);
+      const unallocatedBreakdown = (whs || [])
+        .map((w: any) => {
+          const whBal = physicalMap.get(`${w.id}::${prod.id}`) || 0;
+          const sizedInWh = totalSizedInProdWh.get(`${w.id}::${prod.id}`) || 0;
+          const diff = Number((whBal - sizedInWh).toFixed(3));
+          return { warehouseId: w.id, warehouseName: w.name_ar, qty: diff };
+        })
+        .filter((b) => b.qty !== 0);
+      if (unallocatedBreakdown.length > 0) {
+        compiledSizes.push({
+          productId: prod.id,
+          productName: prod.name_ar,
+          productCode: prod.code,
+          sizeId: `${prod.id}::unallocated`,
+          sizeLabel: "رصيد عام (غير موزّع على مقاس)",
+          unitLabel: formatUnitLabel(u?.code || "", u?.name_ar || "وحدة"),
+          totalStockQty: Number(unallocatedBreakdown.reduce((s, b) => s + b.qty, 0).toFixed(3)),
+          warehouseBreakdown: unallocatedBreakdown,
+        });
+      }
+    });
     setSizeRows(compiledSizes);
 
     // Aggregate physical movements per (warehouse_id, product_id)
-    const physicalMap = new Map<string, number>();
-    (balances || []).forEach((m: any) => {
-      const k = `${m.warehouse_id}::${m.product_id}`;
-      physicalMap.set(k, Number(m.balance || 0));
-    });
 
     // Aggregate unfulfilled reservations per (warehouse_id, product_id) - NEVER deducted from physical!
     const reservedMap = new Map<string, number>();
@@ -241,7 +284,18 @@ export default function InventoryPage() {
 
   const totalValuation = whFilteredRows.reduce((s, r) => s + Math.max(0, r.physicalQty) * r.replacementCost, 0);
   const totalReservedItems = whFilteredRows.filter((r) => r.reservedQty > 0).length;
-  const lowStockCount = whFilteredRows.filter((r) => !r.isScrapYard && r.minReorder > 0 && r.availableFreeQty <= r.minReorder).length;
+  const lowStockCount = whsCountForLowStock();
+  function whsCountForLowStock() {
+    if (warehouses.length === 0) return 0;
+    return computeLowStockAlerts({
+      products,
+      warehouses: allWarehouses,
+      balances: rawBalances,
+      reservations: rawReservations,
+      branchId: activeBranchId,
+      warehouseId: selectedWh,
+    }).length;
+  }
   const visibleWarehouseCount = selectedWh === "ALL" ? warehouses.length : warehouses.some((w) => w.id === selectedWh) ? 1 : 0;
 
   const getProductUnitInfo = (productId: string) => {
@@ -287,10 +341,10 @@ export default function InventoryPage() {
         </div>
 
         <div className="grid grid-cols-1 sm:grid-cols-4 gap-4">
-          <StatCard title="القيمة التقديرية للمخزون" value={formatCurrency(totalValuation)} icon={<ShieldCheck className="w-5 h-5 text-brand" />} />
-          <StatCard title="أصناف بها حجوزات مفتوحة" value={totalReservedItems} subtitle="غير مخصومة من الفعلي" icon={<BookmarkCheck className="w-5 h-5 text-blue-600" />} />
-          <StatCard title="تنبيهات حد الطلب" value={lowStockCount} icon={<AlertTriangle className="w-5 h-5 text-amber-600" />} />
-          <StatCard title="عدد المخازن والساحات" value={visibleWarehouseCount} icon={<Boxes className="w-5 h-5 text-emerald-600" />} />
+          <StatCard title="القيمة التقديرية للمخزون" value={formatCurrency(totalValuation)} icon={<ShieldCheck className="w-5 h-5 text-brand" />} onClick={() => setViewMode("WAREHOUSES")} />
+          <StatCard title="أصناف بها حجوزات مفتوحة" value={totalReservedItems} subtitle="غير مخصومة من الفعلي" icon={<BookmarkCheck className="w-5 h-5 text-blue-600" />} href="/reservations" />
+          <StatCard title="تنبيهات حد الطلب" value={lowStockCount} icon={<AlertTriangle className="w-5 h-5 text-amber-600" />} onClick={() => setViewMode("WAREHOUSES")} />
+          <StatCard title="عدد المخازن والساحات" value={visibleWarehouseCount} icon={<Boxes className="w-5 h-5 text-emerald-600" />} onClick={() => canManageWarehouses && setShowWarehouseManager(true)} />
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
@@ -480,20 +534,25 @@ export default function InventoryPage() {
                   const matchesSearch = !q || sr.productName.toLowerCase().includes(q) || sr.productCode.toLowerCase().includes(q) || sr.sizeLabel.toLowerCase().includes(q);
                   const matchesWh = selectedWh === "ALL" || sr.warehouseBreakdown.some((b) => b.warehouseId === selectedWh);
                   return matchesSearch && matchesWh;
-                }).map((sr) => (
+                }).map((sr) => {
+                  const displayedBreakdown = selectedWh === "ALL"
+                    ? sr.warehouseBreakdown
+                    : sr.warehouseBreakdown.filter((b) => b.warehouseId === selectedWh);
+                  const displayedTotal = Number(displayedBreakdown.reduce((s, b) => s + b.qty, 0).toFixed(3));
+                  return (
                   <tr key={sr.sizeId} className="hover:bg-[#fafbfd]">
                     <td className="p-3.5 font-bold">
                       {sr.productName}
                       <span className="block text-[10px] text-muted">{sr.productCode}</span>
                     </td>
                     <td className="p-3.5 font-extrabold text-brand-dark">{sr.sizeLabel}</td>
-                    <td className="p-3.5 text-center font-black">{sr.totalStockQty} {sr.unitLabel}</td>
+                    <td className="p-3.5 text-center font-black">{displayedTotal} {sr.unitLabel}</td>
                     <td className="p-3.5">
-                      {sr.warehouseBreakdown.length === 0 ? (
+                      {displayedBreakdown.length === 0 ? (
                         <span className="text-muted">غير موزّع بحركات مخزنية محددة المقاس بعد</span>
                       ) : (
                         <div className="flex flex-wrap gap-1.5">
-                          {sr.warehouseBreakdown.map((b) => (
+                          {displayedBreakdown.map((b) => (
                             <span key={b.warehouseId} className="rounded-md border border-border bg-gray-50 px-2 py-0.5 font-bold">
                               {b.warehouseName}: {b.qty} {sr.unitLabel}
                             </span>
@@ -502,7 +561,8 @@ export default function InventoryPage() {
                       )}
                     </td>
                   </tr>
-                ))}
+                  );
+                })}
                 {sizeRows.length === 0 && (
                   <tr><td colSpan={4} className="p-8 text-center text-muted">لا توجد مقاسات مسجلة للأصناف بعد.</td></tr>
                 )}

@@ -28,6 +28,7 @@ import {
   X,
   GitBranch,
   Clock3,
+  Building,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { canAccessPath } from "@/lib/auth/permissions";
@@ -44,6 +45,8 @@ interface NavItem {
 export const navItems: NavItem[] = [
   { id: "dashboard", label: "لوحة التحكم", href: "/", icon: LayoutDashboard },
   { id: "sales", label: "البيع والفواتير", href: "/sales", icon: Receipt, badge: "جديد" },
+  { id: "quotes", label: "عروض الأسعار", href: "/quotes", icon: FileSpreadsheet },
+  { id: "reservations", label: "الحجوزات", href: "/reservations", icon: Archive },
   { id: "returns", label: "المرتجعات", href: "/returns", icon: RotateCcw },
   { id: "purchases", label: "الشراء والاستلام", href: "/purchases", icon: ShoppingCart },
   { id: "products", label: "الأصناف والأسعار", href: "/products", icon: Package },
@@ -59,6 +62,7 @@ export const navItems: NavItem[] = [
   { id: "attendance", label: "الحضور والانصراف", href: "/attendance", icon: Clock3 },
   { id: "delivery", label: "التوصيل والمناديب", href: "/delivery", icon: Truck },
   { id: "activity", label: "سجل الحركات والتغييرات", href: "/activity", icon: History },
+  { id: "archive", label: "الأرشيف", href: "/archive", icon: Archive },
   { id: "branches", label: "الفروع", href: "/branches", icon: GitBranch },
   { id: "settings", label: "الإعدادات والنسخ الاحتياطي", href: "/settings", icon: Settings },
 ];
@@ -71,13 +75,13 @@ interface NavGroup {
 
 export const navGroups: NavGroup[] = [
   { id: "home", label: "الرئيسية", items: navItems.filter((item) => item.id === "dashboard") },
-  { id: "commerce", label: "البيع والشراء", items: navItems.filter((item) => ["sales", "returns", "purchases"].includes(item.id)) },
+  { id: "commerce", label: "البيع والشراء", items: navItems.filter((item) => ["sales", "quotes", "reservations", "returns", "purchases"].includes(item.id)) },
   { id: "inventory", label: "المخزون", items: navItems.filter((item) => ["products", "inventory"].includes(item.id)) },
   { id: "partners", label: "العملاء والمقاولون والموردون", items: navItems.filter((item) => ["customers", "contractors", "suppliers"].includes(item.id)) },
   { id: "finance", label: "الحسابات والخزنة", items: navItems.filter((item) => ["finance", "expenses"].includes(item.id)) },
   { id: "reports", label: "التقارير والأدوات", items: navItems.filter((item) => ["reports", "excel"].includes(item.id)) },
   { id: "people", label: "شؤون الموظفين والتوصيل", items: navItems.filter((item) => ["attendance", "delivery"].includes(item.id)) },
-  { id: "system", label: "إدارة النظام", items: navItems.filter((item) => ["users", "activity", "branches", "settings"].includes(item.id)) },
+  { id: "system", label: "إدارة النظام", items: navItems.filter((item) => ["users", "activity", "archive", "branches", "settings"].includes(item.id)) },
 ];
 
 export type { SidebarMode };
@@ -92,7 +96,7 @@ interface SidebarProps {
 export function Sidebar({ isOpen, onClose, mode, onModeChange }: SidebarProps) {
   const pathname = usePathname();
   const router = useRouter();
-  const { brand, userAccess, accessLoaded, openGroups, setOpenGroups } = useShell();
+  const { brand, userAccess, accessLoaded, openGroups, setOpenGroups, branches, activeBranchId, switchingBranch, switchBranch } = useShell();
 
   React.useEffect(() => {
     const activeGroup = navGroups.find((group) =>
@@ -118,18 +122,18 @@ export function Sidebar({ isOpen, onClose, mode, onModeChange }: SidebarProps) {
       {/* Mobile Backdrop */}
       {isOpen && (
         <div
-          className="fixed inset-0 bg-black/50 z-20 md:hidden backdrop-blur-sm"
+          className="fixed inset-0 bg-black/50 z-40 md:hidden backdrop-blur-sm"
           onClick={onClose}
         />
       )}
 
       <aside
         className={cn(
-          "bg-nav text-white fixed right-0 top-0 bottom-0 z-30 border-l border-white/5 transition-[width,transform] duration-300 ease-out",
+          "bg-nav text-white fixed right-0 top-0 bottom-0 z-50 md:z-30 border-l border-white/5 transition-[width,transform,visibility] duration-300 ease-out",
           "w-[min(88vw,300px)] md:w-[260px]",
           isCollapsed && "md:w-[76px]",
           isDesktopHidden && "md:w-0 md:-translate-x-full md:border-0 md:overflow-hidden",
-          isOpen ? "translate-x-0" : "translate-x-full md:translate-x-0",
+          isOpen ? "translate-x-0 visible pointer-events-auto" : "translate-x-full invisible pointer-events-none md:translate-x-0 md:visible md:pointer-events-auto",
           isDesktopHidden ? "overflow-hidden" : "overflow-y-auto"
         )}
       >
@@ -153,6 +157,27 @@ export function Sidebar({ isOpen, onClose, mode, onModeChange }: SidebarProps) {
           >
             <X className="w-5 h-5" />
           </button>
+        </div>
+
+        {/* Mobile/Tablet Branch Switcher */}
+        <div className={cn("lg:hidden px-3 pt-3 pb-2 border-b border-white/10", isCollapsed && "md:hidden")}>
+          <label className="flex items-center gap-2 px-2.5 py-2 rounded-lg bg-white/5 border border-white/10 text-xs">
+            <Building className="w-4 h-4 text-[#ff9b48] shrink-0" />
+            <select
+              value={activeBranchId}
+              onChange={(event) => void switchBranch(event.target.value)}
+              disabled={switchingBranch || branches.length === 0}
+              className="flex-1 min-w-0 bg-transparent text-white font-bold outline-none truncate"
+              aria-label="تغيير الفرع الحالي"
+            >
+              {branches.length === 0 && <option value="" className="text-gray-900">جاري تحميل الفروع...</option>}
+              {branches.map((branch) => (
+                <option key={branch.id} value={branch.id} className="text-gray-900">
+                  {branch.name_ar}
+                </option>
+              ))}
+            </select>
+          </label>
         </div>
 
         <nav className={cn("px-3 py-4 space-y-3", isCollapsed && "md:px-2")} aria-label="التنقل الرئيسي">

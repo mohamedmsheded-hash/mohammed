@@ -312,12 +312,12 @@ export default function ReservationQrViewPage() {
       : `https://construction-store-erp.vercel.app/reservations/${reservation.qr_token}`;
 
   return (
-    <div className="min-h-screen bg-gray-100 p-4 md:p-8 print:p-0 print:bg-white text-gray-900">
+    <div className="min-h-screen bg-gray-100 p-2.5 sm:p-4 md:p-8 print:p-0 print:bg-white text-gray-900 overflow-x-clip">
       {/* Toolbar */}
-      <div className="max-w-4xl mx-auto mb-6 flex flex-wrap items-center justify-between gap-3 print:hidden bg-white p-4 rounded-xl border border-gray-200 shadow-xs">
-        <Link href="/sales" className="flex items-center gap-1.5 text-xs font-bold text-gray-600 hover:text-gray-900">
-          <ArrowRight className="w-4 h-4" />
-          <span>المبيعات والحجوزات</span>
+      <div className="max-w-4xl mx-auto mb-4 sm:mb-6 flex flex-col sm:flex-row sm:flex-wrap sm:items-center justify-between gap-3 print:hidden bg-white p-3 sm:p-4 rounded-xl border border-gray-200 shadow-xs">
+        <Link href="/reservations" className="flex items-center gap-1.5 text-xs font-bold text-gray-600 hover:text-gray-900">
+          <ArrowRight className="w-4 h-4 shrink-0" />
+          <span>العودة إلى الحجوزات</span>
         </Link>
 
         <div className="flex flex-wrap items-center gap-2">
@@ -397,7 +397,7 @@ export default function ReservationQrViewPage() {
                 date: reservation.reservation_date,
                 totalAmount: Number(reservation.total_amount),
                 paidAmount: Number(reservation.paid_amount),
-                remainingAmount: Number(reservation.remaining_amount),
+                remainingAmount: reservation.status === "CANCELLED" ? 0 : Number(reservation.remaining_amount),
                 qrLink: qrUrl,
               });
               window.open(buildWhatsAppUrl(reservation.customer?.phone, msg), "_blank");
@@ -415,27 +415,86 @@ export default function ReservationQrViewPage() {
       </div>
 
       {/* Sheet */}
-      <div className={`${printMode === "THERMAL" ? "max-w-[320px] p-4 text-[11px]" : "max-w-4xl p-8"} mx-auto bg-white rounded-2xl border border-gray-200 shadow-lg print:border-none print:shadow-none`}>
-        <div className="flex items-start justify-between border-b-2 border-nav pb-5 mb-5 gap-4">
-          <div>
-            <div className="flex items-center gap-2 text-brand font-extrabold text-xs mb-1">
-              <BookmarkCheck className="w-4 h-4" />
+      <div className={`${printMode === "THERMAL" ? "max-w-[320px] p-4 text-[11px]" : "max-w-4xl p-4 sm:p-6 md:p-8"} mx-auto bg-white rounded-2xl border border-gray-200 shadow-lg print:border-none print:shadow-none`}>
+        <div className="flex flex-col sm:flex-row sm:items-start justify-between border-b-2 border-nav pb-4 sm:pb-5 mb-4 sm:mb-5 gap-4">
+          <div className="min-w-0">
+            <div className="flex items-center gap-2 text-brand font-extrabold text-[11px] sm:text-xs mb-1">
+              <BookmarkCheck className="w-4 h-4 shrink-0" />
               <span>إيصال حجز كميات (لا يخصم من المخزون إلا عند الصرف بفاتورة)</span>
             </div>
-            <h1 className="text-xl font-black">شركة شديد لتجارة مواد البناء</h1>
-            <p className="text-xs text-gray-500 mt-1">
+            <h1 className="text-lg sm:text-xl font-black flex items-center gap-2 flex-wrap">
+              <span>شركة شديد لتجارة مواد البناء</span>
+              <span className={`text-[11px] font-bold px-2.5 py-0.5 rounded-full border ${
+                reservation.status === "CANCELLED"
+                  ? "bg-rose-50 text-rose-700 border-rose-200"
+                  : reservation.status === "COMPLETED"
+                  ? "bg-emerald-50 text-emerald-700 border-emerald-200"
+                  : reservation.status === "PARTIAL_DELIVERY"
+                  ? "bg-blue-50 text-blue-700 border-blue-200"
+                  : "bg-amber-50 text-amber-700 border-amber-200"
+              }`}>
+                {reservation.status === "CANCELLED"
+                  ? "ملغية"
+                  : reservation.status === "COMPLETED"
+                  ? "تم الصرف بالكامل"
+                  : reservation.status === "PARTIAL_DELIVERY"
+                  ? "صرف جزئي"
+                  : "محجوز"}
+              </span>
+            </h1>
+            <p className="text-xs text-gray-500 mt-1 break-words">
               العميل: <strong>{reservation.customer?.name_ar}</strong>
               {reservation.sub_customer?.name_ar ? ` (المستلم: ${reservation.sub_customer.name_ar})` : ""}
             </p>
-            <p className="text-xs text-gray-500">رقم الحجز: <strong>{reservation.reservation_number}</strong> | التاريخ: {formatDate(reservation.reservation_date)}</p>
+            <p className="text-xs text-gray-500 break-words">رقم الحجز: <strong>{reservation.reservation_number}</strong> | التاريخ: {formatDate(reservation.reservation_date)}</p>
           </div>
-          <div className="flex flex-col items-center shrink-0">
-            <QrCodeSvg value={qrUrl} size={printMode === "THERMAL" ? 80 : 105} />
+          <div className="flex flex-col items-center self-center sm:self-start shrink-0">
+            <QrCodeSvg value={qrUrl} size={printMode === "THERMAL" ? 80 : 100} />
             <span className="text-[9px] text-gray-400 mt-1">QR الحجز الآمن</span>
           </div>
         </div>
 
-        <table className="w-full text-right text-xs border-collapse mb-6">
+        {/* Mobile line item cards */}
+        <div className="space-y-2.5 mb-5 sm:hidden print:hidden">
+          {(reservation.lines || []).map((l: any) => {
+            const remBase = Math.max(0, Number(l.base_quantity) - Number(l.fulfilled_base_qty || 0));
+            return (
+              <div key={l.id} className="rounded-xl border border-gray-200 bg-gray-50/60 p-3 text-xs space-y-2">
+                <div className="flex items-start justify-between gap-2">
+                  <div className="font-bold text-gray-900 min-w-0">
+                    {l.product_name_snap}
+                    {l.size_label_snap && <span className="block text-[10px] text-blue-700">المقاس: {l.size_label_snap}</span>}
+                    {l.line_notes && <span className="block text-[10px] text-gray-500">ملاحظة: {l.line_notes}</span>}
+                    {l.bars_count || l.weight_kg ? (
+                      <span className="block text-[10px] text-gray-500">
+                        {l.bars_count ? `${l.bars_count} سيخ` : ""}{l.bars_count && l.weight_kg ? " / " : ""}{l.weight_kg ? `${l.weight_kg} كجم (${kgToTons(Number(l.weight_kg))} طن)` : ""}
+                      </span>
+                    ) : null}
+                  </div>
+                  <strong className="font-black text-gray-900 shrink-0">{formatCurrency(Number(l.total_line_amount))}</strong>
+                </div>
+                <div className="grid grid-cols-3 gap-2 rounded-lg bg-white p-2 border border-gray-200 text-center">
+                  <div>
+                    <span className="block text-[10px] text-gray-500">المحجوز</span>
+                    <strong className="font-bold">{l.entered_quantity} {l.unit?.name_ar}</strong>
+                  </div>
+                  <div>
+                    <span className="block text-[10px] text-gray-500">المصروف</span>
+                    <strong className="font-bold text-emerald-700">{l.fulfilled_base_qty || 0}</strong>
+                  </div>
+                  <div>
+                    <span className="block text-[10px] text-gray-500">المتبقي</span>
+                    <strong className="font-bold text-brand">{remBase}</strong>
+                  </div>
+                </div>
+              </div>
+            );
+          })}
+        </div>
+
+        {/* Desktop / Print Table */}
+        <div className="hidden sm:block print:block overflow-x-auto mb-6">
+        <table className="w-full text-right text-xs border-collapse">
           <thead>
             <tr className="bg-nav text-white">
               <th className="p-2.5">الصنف</th>
@@ -469,6 +528,7 @@ export default function ReservationQrViewPage() {
             })}
           </tbody>
         </table>
+        </div>
 
         <div className="grid grid-cols-1 md:grid-cols-2 gap-4 text-xs">
           <div className="p-3 bg-gray-50 rounded-xl border space-y-1">
@@ -483,7 +543,10 @@ export default function ReservationQrViewPage() {
           <div className="p-4 bg-gray-50 rounded-xl border space-y-1.5">
             <div className="flex justify-between"><span>إجمالي قيمة الحجز:</span><strong>{formatCurrency(Number(reservation.total_amount))}</strong></div>
             <div className="flex justify-between text-emerald-700 font-bold"><span>المدفوع (عربون/دفعات):</span><span>{formatCurrency(Number(reservation.paid_amount))}</span></div>
-            <div className="flex justify-between text-rose-600 font-black border-t pt-1"><span>المتبقي:</span><span>{formatCurrency(Number(reservation.remaining_amount))}</span></div>
+            <div className="flex justify-between text-rose-600 font-black border-t pt-1">
+              <span>المتبقي:</span>
+              <span>{formatCurrency(reservation.status === "CANCELLED" ? 0 : Number(reservation.remaining_amount))}</span>
+            </div>
           </div>
         </div>
       </div>

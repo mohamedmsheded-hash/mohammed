@@ -238,7 +238,21 @@ export default function AttendancePage() {
                 <input type="date" value={selectedDate} max={data.today} onChange={(event) => void handleDateChange(event.target.value)} className="rounded-md border border-gray-300 px-2.5 py-2 text-sm font-normal" />
               </label>
             </div>
-            <div className="overflow-x-auto">
+            <div className="divide-y divide-gray-100 md:hidden">
+              {loading ? <p className="py-8 text-center text-xs text-gray-500">جارٍ تحميل السجل...</p> : data.records.length === 0 ? <p className="py-8 text-center text-xs text-gray-500">لا توجد حركات في هذا التاريخ.</p> : data.records.map((record) => (
+                <article key={record.id} className="py-3 flex items-center justify-between gap-2 text-xs">
+                  <div className="min-w-0">
+                    <div className="font-semibold text-gray-900 truncate">{record.employee_name}</div>
+                    <div className="text-[11px] text-gray-500 truncate">{record.branch_name}</div>
+                  </div>
+                  <div className="text-left shrink-0">
+                    <div className={`font-bold ${record.event_type === "CHECK_IN" ? "text-emerald-700" : "text-blue-700"}`}>{eventLabel(record.event_type)}</div>
+                    <div dir="auto" className="text-[11px] text-gray-600">{formatTime(record.recorded_at, data.timezone)}</div>
+                  </div>
+                </article>
+              ))}
+            </div>
+            <div className="hidden md:block overflow-x-auto">
               <table className="w-full min-w-[560px] text-right text-sm">
                 <thead className="border-b border-gray-200 text-xs text-gray-500"><tr><th className="py-3 pl-3">الموظف</th><th className="py-3 pl-3">الفرع</th><th className="py-3 pl-3">الحركة</th><th className="py-3">الوقت</th></tr></thead>
                 <tbody className="divide-y divide-gray-100">

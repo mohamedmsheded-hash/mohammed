@@ -2,6 +2,7 @@ import type { Metadata, Viewport } from "next";
 import { RealtimeProvider } from "@/components/realtime/realtime-provider";
 import { PwaRegister } from "@/components/pwa/pwa-register";
 import { ShellProvider } from "@/components/layout/shell-context";
+import { SpeedInsights } from "@vercel/speed-insights/next";
 import "./globals.css";
 
 export const metadata: Metadata = {
@@ -41,6 +42,7 @@ export default function RootLayout({
         <RealtimeProvider>
           <ShellProvider>{children}</ShellProvider>
         </RealtimeProvider>
+        {process.env.NODE_ENV === "production" && <SpeedInsights />}
       </body>
     </html>
   );

@@ -76,9 +76,9 @@ export default function VoucherPrintPage() {
   const isReceipt = voucherData.type === "RECEIPT";
 
   return (
-    <div className="min-h-screen bg-gray-100 p-4 md:p-8 print:p-0 print:bg-white text-gray-900 font-sans">
+    <div className="min-h-screen bg-gray-100 p-2.5 sm:p-4 md:p-8 print:p-0 print:bg-white text-gray-900 font-sans overflow-x-clip">
       {/* Top Action Bar */}
-      <div className="max-w-3xl mx-auto mb-6 flex items-center justify-between print:hidden bg-white p-4 rounded-xl border border-gray-200 shadow-xs">
+      <div className="max-w-3xl mx-auto mb-4 sm:mb-6 flex flex-wrap items-center justify-between gap-2 print:hidden bg-white p-3 sm:p-4 rounded-xl border border-gray-200 shadow-xs">
         <Link
           href="/finance"
           className="flex items-center gap-1.5 text-xs font-bold text-gray-600 hover:text-gray-900"
@@ -97,24 +97,24 @@ export default function VoucherPrintPage() {
       </div>
 
       {/* Voucher Body (A5/Half-page official format) */}
-      <div className="max-w-3xl mx-auto bg-white p-8 rounded-2xl border border-gray-200 shadow-lg print:border-none print:shadow-none print:p-4">
+      <div className="max-w-3xl mx-auto bg-white p-4 sm:p-6 md:p-8 rounded-2xl border border-gray-200 shadow-lg print:border-none print:shadow-none print:p-4">
         {/* Header */}
-        <div className="flex items-start justify-between border-b-2 border-primary pb-4 mb-6">
-          <div className="flex items-center gap-3">
-            <div className="w-10 h-10 rounded-lg bg-orange-600 text-white flex items-center justify-center font-black text-xl">
+        <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3 border-b-2 border-primary pb-4 mb-5 sm:mb-6">
+          <div className="flex items-center gap-3 min-w-0">
+            <div className="w-10 h-10 shrink-0 rounded-lg bg-orange-600 text-white flex items-center justify-center font-black text-xl">
               ن
             </div>
-            <div>
-              <h1 className="text-lg font-black text-gray-900">
+            <div className="min-w-0">
+              <h1 className="text-base sm:text-lg font-black text-gray-900 break-words">
                 {organizationName}
               </h1>
-              <p className="text-[11px] text-gray-500 font-semibold">
+              <p className="text-[11px] text-gray-500 font-semibold break-words">
                 طريق الواحات - 6 أكتوبر | ت: 0233445566 | س.ت: 109823
               </p>
             </div>
           </div>
 
-          <div className="text-left font-mono">
+          <div className="text-right sm:text-left font-mono shrink-0">
             <div className={`inline-block px-3 py-1 rounded-md text-sm font-extrabold mb-1 ${
               isReceipt ? "bg-emerald-50 text-emerald-900 border border-emerald-200" : "bg-rose-50 text-rose-900 border border-rose-200"
             }`}>

@@ -139,18 +139,18 @@ export default function ArchivePage() {
             />
           </div>
 
-          <div className="flex items-center gap-2 w-full md:w-auto">
-            <label className="text-[11px] text-gray-600 font-bold">من
-              <input type="date" value={fromDate} onChange={(e) => setFromDate(e.target.value)} className="block mt-1 border border-gray-300 rounded-lg px-3 py-2 text-xs bg-white" />
+          <div className="flex flex-wrap items-end gap-2 w-full md:w-auto">
+            <label className="text-[11px] text-gray-600 font-bold flex-1 min-w-[130px] md:flex-none">من
+              <input type="date" value={fromDate} onChange={(e) => setFromDate(e.target.value)} className="block w-full mt-1 border border-gray-300 rounded-lg px-2.5 py-2 text-xs bg-white" />
             </label>
-            <label className="text-[11px] text-gray-600 font-bold">إلى
-              <input type="date" value={toDate} onChange={(e) => setToDate(e.target.value)} className="block mt-1 border border-gray-300 rounded-lg px-3 py-2 text-xs bg-white" />
+            <label className="text-[11px] text-gray-600 font-bold flex-1 min-w-[130px] md:flex-none">إلى
+              <input type="date" value={toDate} onChange={(e) => setToDate(e.target.value)} className="block w-full mt-1 border border-gray-300 rounded-lg px-2.5 py-2 text-xs bg-white" />
             </label>
 
             <select
               value={typeFilter}
               onChange={(e) => setTypeFilter(e.target.value)}
-              className="border border-gray-300 rounded-lg px-3 py-2 text-xs font-semibold focus:outline-hidden focus:border-primary bg-white min-w-[150px]"
+              className="w-full md:w-auto border border-gray-300 rounded-lg px-3 py-2 text-xs font-semibold focus:outline-hidden focus:border-primary bg-white md:min-w-[150px]"
             >
               <option value="ALL">جميع أنواع المستندات</option>
               <option value="SALES_INVOICE">فاتورة مبيعات</option>
@@ -161,9 +161,41 @@ export default function ArchivePage() {
           </div>
         </div>
 
-        {/* Documents Table */}
+        {/* Documents Table / Mobile Cards */}
         <div className="bg-white rounded-xl border border-gray-200 shadow-xs overflow-hidden">
-          <div className="overflow-x-auto">
+          <div className="divide-y divide-gray-100 md:hidden">
+            {loading && <p className="py-10 text-center text-xs text-gray-500">جاري تحميل المستندات للفترة المحددة...</p>}
+            {!loading && filteredDocs.length === 0 && <p className="py-10 text-center text-xs text-gray-500">لا توجد مستندات في الفترة المحددة</p>}
+            {!loading && filteredDocs.map((doc) => (
+              <article key={doc.id} className="p-4 space-y-2.5 text-xs">
+                <div className="flex items-start justify-between gap-2">
+                  <div className="min-w-0">
+                    <div className="font-mono font-bold text-gray-900 text-sm flex items-center gap-1.5">
+                      <Lock className="w-3.5 h-3.5 text-gray-400 shrink-0" />
+                      <span>{doc.doc_number}</span>
+                    </div>
+                    <div className="text-[11px] text-gray-500 mt-0.5">
+                      {doc.doc_type === "SALES_INVOICE" ? "فاتورة مبيعات" : doc.doc_type === "PURCHASE_RECEIPT" ? "إذن استلام وتوريد" : doc.doc_type === "DELIVERY_POD" ? "سجل تسليم" : "مرتجع مبيعات"} · {doc.doc_date}
+                    </div>
+                  </div>
+                  <strong className="font-mono font-bold text-gray-900 text-sm shrink-0">{formatCurrency(doc.total_amount)}</strong>
+                </div>
+                <div className="flex items-center justify-between gap-2">
+                  <span className="font-bold text-gray-800 truncate">{doc.party_name}</span>
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    onClick={() => setSelectedDoc(doc)}
+                    className="text-xs flex items-center gap-1 h-8 shrink-0"
+                  >
+                    <Eye className="w-3.5 h-3.5 text-primary" />
+                    <span>فتح الأرشيف</span>
+                  </Button>
+                </div>
+              </article>
+            ))}
+          </div>
+          <div className="hidden md:block overflow-x-auto">
             <table className="w-full text-right text-xs">
               <thead className="bg-gray-50 border-b border-gray-200 text-gray-600 font-semibold">
                 <tr>

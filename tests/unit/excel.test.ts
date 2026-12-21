@@ -1,4 +1,5 @@
 import { describe, it, expect } from "vitest";
+import * as XLSX from "xlsx";
 import { ExcelEngine } from "@/server/services/excel-engine";
 
 describe("ExcelEngine (محرك الاستيراد والتصدير الآمن)", () => {
@@ -56,5 +57,19 @@ describe("ExcelEngine (محرك الاستيراد والتصدير الآمن)"
     const buffer = await ExcelEngine.generateProductsTemplate();
     expect(buffer).toBeDefined();
     expect(buffer.length).toBeGreaterThan(1000);
+  });
+
+  it("يفك تشفير ملف CSV العربي بترميز UTF-8 مع BOM بدون تشويه الحروف", () => {
+    const csvUtf8Bom = "\uFEFFالكود,اسم الصنف,التصنيف,الوحدة,سعر البيع,التكلفة\nPRD-AR-1,أسمنت مقاوم,الأسمنت والجبس,شيكارة,190,165\n";
+    const bytes = new TextEncoder().encode(csvUtf8Bom);
+    const decoded = new TextDecoder("utf-8").decode(bytes.buffer).replace(/^\uFEFF/, "");
+    const wb = XLSX.read(decoded, { type: "string" });
+    const rows = XLSX.utils.sheet_to_json<Record<string, any>>(wb.Sheets[wb.SheetNames[0]]);
+    const result = ExcelEngine.validateProductsData(rows);
+
+    expect(result.validCount).toBe(1);
+    expect(result.validRows[0].name_ar).toBe("أسمنت مقاوم");
+    expect(result.validRows[0].category).toBe("الأسمنت والجبس");
+    expect(result.validRows[0].base_unit).toBe("BAG");
   });
 });

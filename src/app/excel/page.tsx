@@ -62,28 +62,22 @@ export default function ExcelCenterPage() {
     setIsProcessing(true);
     setBanner(null);
     try {
-      const reader = new FileReader();
-      reader.onload = async (evt) => {
-        try {
-          const bstr = evt.target?.result;
-          const wb = XLSX.read(bstr, { type: "binary" });
-          const firstSheetName = wb.SheetNames[0];
-          const worksheet = wb.Sheets[firstSheetName];
-          const rawRows = XLSX.utils.sheet_to_json(worksheet);
+      const buffer = await selectedFile.arrayBuffer();
+      const isCsv = selectedFile.name.toLowerCase().endsWith(".csv");
+      const wb = isCsv
+        ? XLSX.read(new TextDecoder("utf-8").decode(buffer).replace(/^\uFEFF/, ""), { type: "string" })
+        : XLSX.read(new Uint8Array(buffer), { type: "array" });
+      const firstSheetName = wb.SheetNames[0];
+      const worksheet = wb.Sheets[firstSheetName];
+      const rawRows = XLSX.utils.sheet_to_json(worksheet);
 
-          const result = importType === "OPENING_STOCK"
-            ? await simulateOpeningStockDryRunAction(rawRows)
-            : await simulateProductsDryRunAction(rawRows);
-          setDryRunResult(result);
-        } catch (err: any) {
-          setBanner({ type: "error", message: `خطأ في قراءة ملف Excel: ${err?.message || "تنسيق غير مدعوم"}` });
-        } finally {
-          setIsProcessing(false);
-        }
-      };
-      reader.readAsBinaryString(selectedFile);
+      const result = importType === "OPENING_STOCK"
+        ? await simulateOpeningStockDryRunAction(rawRows)
+        : await simulateProductsDryRunAction(rawRows);
+      setDryRunResult(result);
     } catch (err: any) {
-      setBanner({ type: "error", message: err?.message || "تعذر قراءة الملف." });
+      setBanner({ type: "error", message: `خطأ في قراءة ملف Excel أو CSV: ${err?.message || "تنسيق غير مدعوم"}` });
+    } finally {
       setIsProcessing(false);
     }
   };
@@ -222,7 +216,7 @@ export default function ExcelCenterPage() {
               : "bg-surface text-muted hover:text-foreground border border-border"
           }`}
         >
-          معالج الاستيراد الذكي (Import Wizard)
+          معالج الاستيراد الذكي
         </button>
         <button
           onClick={() => setActiveTab("TEMPLATES")}
@@ -232,7 +226,7 @@ export default function ExcelCenterPage() {
               : "bg-surface text-muted hover:text-foreground border border-border"
           }`}
         >
-          نماذج وقوالب التصدير (Templates)
+          نماذج وقوالب التصدير
         </button>
       </div>
 

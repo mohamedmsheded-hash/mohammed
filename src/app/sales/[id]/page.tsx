@@ -71,7 +71,7 @@ export default function InvoiceDetailPrintPage() {
           .single(),
         supabase
           .from("sales_invoice_lines")
-          .select("*, unit:units(name_ar)")
+          .select("*, unit:units(code,name_ar)")
           .eq("sales_invoice_id", invoiceId)
           .order("id"),
         supabase.from("organizations").select("*").single(),
@@ -233,10 +233,12 @@ export default function InvoiceDetailPrintPage() {
     .filter((sr: any) => sr.refund_method === "CASH")
     .reduce((sum: number, sr: any) => sum + Number(sr.total_refund_amount || 0), 0);
   const netTotalAfterReturns = Math.max(0, Number((Number(invoice.total_amount || 0) - totalReturnedAmount).toFixed(2)));
-  const netRemainingDue = Math.max(
-    0,
-    Number((Number(invoice.total_amount || 0) - Number(invoice.paid_amount || 0) - creditReturnedAmount).toFixed(2))
-  );
+  const netRemainingDue = invoice.status === "CANCELLED"
+    ? 0
+    : Math.max(
+        0,
+        Number((Number(invoice.total_amount || 0) - Number(invoice.paid_amount || 0) - creditReturnedAmount).toFixed(2))
+      );
 
   const subAccountDisplayName = invoice.sub_customer_name_snap || invoice.sub_customer?.name_ar || "";
   const parentDisplayName = invoice.customer_name_snap || invoice.customer?.name_ar || "عميل نقدي عام";
@@ -257,9 +259,9 @@ export default function InvoiceDetailPrintPage() {
   );
 
   return (
-    <div className="min-h-screen bg-gray-100 p-4 md:p-8 print:p-0 print:bg-white text-gray-900">
+    <div className="min-h-screen bg-gray-100 p-2.5 sm:p-4 md:p-8 print:p-0 print:bg-white text-gray-900 overflow-x-clip">
       {/* Toolbar */}
-      <div className="max-w-4xl mx-auto mb-6 flex flex-wrap items-center justify-between gap-3 print:hidden bg-white p-4 rounded-xl border border-gray-200 shadow-xs">
+      <div className="max-w-4xl mx-auto mb-4 sm:mb-6 flex flex-col sm:flex-row sm:flex-wrap sm:items-center justify-between gap-3 print:hidden bg-white p-3 sm:p-4 rounded-xl border border-gray-200 shadow-xs">
         <Link href="/sales" className="flex items-center gap-1.5 text-xs font-bold text-gray-600 hover:text-gray-900">
           <ArrowRight className="w-4 h-4" />
           <span>العودة للفواتير</span>
@@ -423,32 +425,32 @@ export default function InvoiceDetailPrintPage() {
           </div>
         </div>
       ) : (
-        <div className={`${printMode === "A5" ? "max-w-2xl" : "max-w-4xl"} mx-auto bg-white p-8 rounded-2xl border border-gray-200 shadow-lg print:border-none print:shadow-none print:p-4`}>
+        <div className={`${printMode === "A5" ? "max-w-2xl" : "max-w-4xl"} mx-auto bg-white p-4 sm:p-6 md:p-8 rounded-2xl border border-gray-200 shadow-lg print:border-none print:shadow-none print:p-4`}>
           {/* Header */}
-          <div className="flex items-start justify-between border-b-2 border-brand pb-5 mb-6">
-            <div>
+          <div className="flex flex-col sm:flex-row sm:items-start justify-between border-b-2 border-brand pb-4 sm:pb-5 mb-5 sm:mb-6 gap-4">
+            <div className="min-w-0">
               <div className="flex items-center gap-3">
-                <div className="w-11 h-11 rounded-xl bg-brand text-white flex items-center justify-center font-black text-xl">ش</div>
-                <div>
-                  <h1 className="text-xl font-black text-gray-900">{organizationName}</h1>
-                  <p className="text-xs text-gray-500">
+                <div className="w-10 h-10 sm:w-11 sm:h-11 shrink-0 rounded-xl bg-brand text-white flex items-center justify-center font-black text-lg sm:text-xl">ش</div>
+                <div className="min-w-0">
+                  <h1 className="text-base sm:text-xl font-black text-gray-900 break-words">{organizationName}</h1>
+                  <p className="text-[11px] sm:text-xs text-gray-500 break-words">
                     {organizationSettings.address || ""}{organizationSettings.address && organizationPhone ? " | " : ""}
                     {organizationPhone ? `هاتف: ${organizationPhone}` : ""}
                   </p>
                 </div>
               </div>
               {organizationCommercialReg && (
-                <p className="text-[11px] text-gray-500 mt-2">سجل تجاري: {organizationCommercialReg} | بطاقة ضريبية: {organizationTaxNumber}</p>
+                <p className="text-[11px] text-gray-500 mt-2 break-words">سجل تجاري: {organizationCommercialReg} | بطاقة ضريبية: {organizationTaxNumber}</p>
               )}
             </div>
 
-            <div className="flex items-center gap-4">
-              <div className="text-left">
+            <div className="flex items-center justify-between sm:justify-end gap-4 shrink-0">
+              <div className="text-right sm:text-left">
                 <span className="text-xs font-extrabold text-brand block">فاتورة مبيعات</span>
-                <strong className="text-lg font-black block">{invoice.invoice_number}</strong>
+                <strong className="text-base sm:text-lg font-black block">{invoice.invoice_number}</strong>
                 <span className="text-xs text-gray-500 block">التاريخ: {formatDate(invoice.invoice_date)}</span>
               </div>
-              <QrCodeSvg value={qrValue} size={78} />
+              <QrCodeSvg value={qrValue} size={74} />
             </div>
           </div>
 
@@ -459,7 +461,7 @@ export default function InvoiceDetailPrintPage() {
           )}
 
           {/* Customer & Warehouse Info */}
-          <div className="grid grid-cols-2 gap-4 bg-gray-50 p-4 rounded-xl border border-gray-200 mb-6 text-xs">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 sm:gap-4 bg-gray-50 p-3.5 sm:p-4 rounded-xl border border-gray-200 mb-5 sm:mb-6 text-xs">
             <div className="space-y-1">
               <div><strong className="text-gray-500">العميل:</strong> <span className="font-bold">{parentDisplayName}</span></div>
               {subAccountDisplayName && (

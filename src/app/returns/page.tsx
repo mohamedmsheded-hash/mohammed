@@ -180,7 +180,7 @@ export default function ReturnsPage() {
       try {
         const [returnResult, invoiceResult, cashboxResult, returnLineResult, unitResult] = await Promise.all([
           supabase.from("sales_returns").select("id,return_number,return_date,total_refund_amount,net_refund_amount,vat_refund_amount,debt_reduction_amount,credit_added_amount,reason,approved_by,refund_method,cashbox_id,status,void_reason,voided_at,original_invoice:sales_invoices(invoice_number,customer_name_snap),lines:sales_return_lines(is_damaged,returned_quantity,historical_unit_cost,total_refund,unit:units!sales_return_lines_unit_id_fkey(name_ar),target_warehouse:warehouses(name_ar),product:products(name_ar,base_unit_id),original_line:sales_invoice_lines!sales_return_lines_original_line_id_fkey(product_name_snap,conversion_factor))").order("created_at", { ascending: false }),
-          supabase.from("sales_invoices").select("id,invoice_number,invoice_date,total_amount,paid_amount,remaining_balance,payment_type,customer_name_snap,status,customer:customers!sales_invoices_customer_id_fkey(name_ar,phone,current_balance,credit_balance),lines:sales_invoice_lines(id,product_name_snap,entered_quantity,entered_unit_id,historical_cogs,unit_price_snap,total_line_amount,vat_amount,vat_rate_snap,unit:units!sales_invoice_lines_entered_unit_id_fkey(name_ar))").eq("status", "APPROVED").order("invoice_date", { ascending: false }),
+          supabase.from("sales_invoices").select("id,invoice_number,invoice_date,total_amount,paid_amount,remaining_balance,payment_type,customer_name_snap,status,warehouse:warehouses(name_ar),customer:customers!sales_invoices_customer_id_fkey(name_ar,phone,current_balance,credit_balance),lines:sales_invoice_lines(id,product_name_snap,entered_quantity,entered_unit_id,historical_cogs,unit_price_snap,total_line_amount,vat_amount,vat_rate_snap,unit:units!sales_invoice_lines_entered_unit_id_fkey(name_ar))").eq("status", "APPROVED").order("invoice_date", { ascending: false }),
           supabase.from("cashboxes").select("id,name_ar,type,is_active,current_balance").order("current_balance", { ascending: false }),
           supabase.from("sales_return_lines").select("sales_return_id,original_line_id,returned_quantity"),
           supabase.from("units").select("id,name_ar"),
@@ -191,10 +191,15 @@ export default function ReturnsPage() {
 
         const returns = returnResult.data || [];
         const approverIds = [...new Set(returns.map((item: any) => item.approved_by).filter(Boolean))];
-        const approverResult = await getSalesReturnApproverNames(approverIds);
-        if (!approverResult.success) throw new Error(approverResult.error);
-
-        const approverNames = new Map<string, string>(Object.entries(approverResult.names));
+        let approverNames = new Map<string, string>();
+        if (approverIds.length > 0) {
+          const approverResult = await getSalesReturnApproverNames(approverIds);
+          if (approverResult.success) {
+            approverNames = new Map<string, string>(Object.entries(approverResult.names));
+          } else {
+            setLoadError(approverResult.error || "تعذر تحميل أسماء بعض معتمدي المرتجعات؛ تم عرض السجلات بدونها.");
+          }
+        }
         const unitNames = new Map((unitResult.data || []).map((unit: any) => [unit.id, unit.name_ar]));
         const cashboxNames = new Map((cashboxResult.data || []).map((item: any) => [item.id, item.name_ar]));
         setReturnsList(returns.map((item: any) => ({
@@ -242,6 +247,7 @@ export default function ReturnsPage() {
           remaining_balance: Number(invoice.remaining_balance ?? Math.max(0, Number(invoice.total_amount || 0) - Number(invoice.paid_amount || 0))),
           payment_type: invoice.payment_type || "CASH",
           customer_name_snap: invoice.customer_name_snap || "عميل",
+          warehouse_name: Array.isArray(invoice.warehouse) ? invoice.warehouse[0]?.name_ar || "مخزن الفاتورة" : invoice.warehouse?.name_ar || "مخزن الفاتورة",
           customer_phone: invoice.customer?.phone || "",
           customer_balance: Number(invoice.customer?.current_balance || 0),
           customer_credit_balance: Number(invoice.customer?.credit_balance || 0),
@@ -426,7 +432,7 @@ export default function ReturnsPage() {
         reason: formData.reason,
         items_summary: summaryLines.join("، "),
         has_damaged_goods: hasDamagedGoods,
-        target_warehouse_name: hasDamagedGoods && hasUndamagedGoods ? "مخازن متعددة" : hasDamagedGoods ? "مخزن التوالف" : "مخزن الفاتورة",
+        target_warehouse_name: hasDamagedGoods && hasUndamagedGoods ? "مخازن متعددة" : hasDamagedGoods ? "مخزن التوالف" : ((selectedInvoice as any)?.warehouse_name || "مخزن الفاتورة"),
         historical_cogs_reversed: returnLineDrafts.reduce((total, draft) => {
           const line = selectedInvoice?.lines.find((item) => item.id === draft.original_line_id);
           return total + (line?.entered_quantity ? line.historical_cogs / line.entered_quantity * Number(draft.returned_qty) : 0);

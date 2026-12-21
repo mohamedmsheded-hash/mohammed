@@ -152,7 +152,7 @@ export default function ReportsAndInventoryAuditPage() {
       for (let offset = 0; ; offset += invoicePageSize) {
         const { data, error } = await supabase
           .from("sales_returns")
-          .select("id,warehouse_id,return_date,total_refund_amount,status,original_invoice:sales_invoices(invoice_date)")
+          .select("id,return_date,total_refund_amount,status,original_invoice:sales_invoices(invoice_date,warehouse_id)")
           .range(offset, offset + invoicePageSize - 1);
         if (error) return { data: null, error };
         rows.push(...(data || []));
@@ -165,7 +165,7 @@ export default function ReportsAndInventoryAuditPage() {
       for (let offset = 0; ; offset += invoicePageSize) {
         const { data, error } = await supabase
           .from("sales_return_lines")
-          .select("sales_return_id,historical_unit_cost,returned_quantity,product_id,reversal_of_line_id,original_line:sales_invoice_lines(conversion_factor)")
+          .select("sales_return_id,target_warehouse_id,historical_unit_cost,returned_quantity,product_id,reversal_of_line_id,original_line:sales_invoice_lines(conversion_factor)")
           .range(offset, offset + invoicePageSize - 1);
         if (error) return { data: null, error };
         rows.push(...(data || []));
@@ -267,7 +267,7 @@ export default function ReportsAndInventoryAuditPage() {
       needAudit ? supabase.from("brands").select("id,name_ar,default_bag_weight_kg") : okEmpty,
       needAudit ? supabase.from("product_sizes").select("id,product_id,size_label,bag_weight_kg,stock_qty").eq("is_active", true).order("sort_order") : okEmpty,
       needAudit
-        ? supabase.from("supplier_transactions").select("id,supplier_id,transaction_date,transaction_type,amount,status").gte("transaction_date", rangeFrom).lte("transaction_date", rangeTo)
+        ? supabase.from("supplier_transactions").select("id,supplier_id,tx_date,tx_type,total_amount,status").gte("tx_date", rangeFrom).lte("tx_date", rangeTo)
         : okEmpty,
       needAudit
         ? supabase.from("payments").select("id,supplier_id,payment_date,amount,direction").gte("payment_date", rangeFrom).lte("payment_date", rangeTo)
@@ -527,7 +527,12 @@ export default function ReportsAndInventoryAuditPage() {
     const approvedReturns = new Map(
       salesReturns
         .filter((salesReturn) => salesReturn.status === "APPROVED")
-        .map((salesReturn) => [salesReturn.id, { date: salesReturn.return_date, warehouseId: salesReturn.warehouse_id || "" }])
+        .map((salesReturn) => {
+          const origInv = Array.isArray(salesReturn.original_invoice)
+            ? salesReturn.original_invoice[0]
+            : salesReturn.original_invoice;
+          return [salesReturn.id, { date: salesReturn.return_date, warehouseId: origInv?.warehouse_id || "" }];
+        })
     );
 
     const outboundBySizeRows: Array<{
@@ -625,7 +630,8 @@ export default function ReportsAndInventoryAuditPage() {
         salesReturnLines.forEach((line) => {
           if (line.product_id !== p.id || line.reversal_of_line_id) return;
           const retInfo = approvedReturns.get(line.sales_return_id);
-          if (!retInfo || (retInfo.warehouseId && retInfo.warehouseId !== wh.id)) return;
+          const lineWhId = line.target_warehouse_id || retInfo?.warehouseId;
+          if (!retInfo || (lineWhId && lineWhId !== wh.id)) return;
           const originalLine = Array.isArray(line.original_line) ? line.original_line[0] : line.original_line;
           const conversionFactor = Number(originalLine?.conversion_factor || 1);
           const qty = Number(line.returned_quantity || 0) * conversionFactor;
@@ -771,8 +777,8 @@ export default function ReportsAndInventoryAuditPage() {
         .filter((p) => p.supplier_id === s.id && p.status !== "CANCELLED")
         .reduce((sum, p) => sum + (p.goods_receipt_lines || []).reduce((ls: number, l: any) => ls + Number(l.total_line_cost || 0), 0), 0);
       const periodBills = supplierTxs
-        .filter((tx) => tx.supplier_id === s.id && tx.status !== "CANCELLED" && tx.transaction_type === "PURCHASE_BILL")
-        .reduce((sum, tx) => sum + Number(tx.amount || 0), 0);
+        .filter((tx) => tx.supplier_id === s.id && tx.status !== "CANCELLED" && tx.tx_type === "PURCHASE_BILL")
+        .reduce((sum, tx) => sum + Number(tx.total_amount || 0), 0);
       const periodPaid = supplierPayments
         .filter((pm) => pm.supplier_id === s.id && pm.direction !== "REFUND")
         .reduce((sum, pm) => sum + Number(pm.amount || 0), 0);
@@ -1386,7 +1392,7 @@ export default function ReportsAndInventoryAuditPage() {
         {loadError && <p role="alert" className="border border-rose-700 bg-rose-50 p-3 text-sm font-bold text-rose-900">تعذر تحميل بيانات التقرير: {loadError} لا يمكن الطباعة أو التنزيل حتى تنجح إعادة المحاولة.</p>}
         {reportActionError && <p role="alert" className="text-sm font-bold text-rose-900">{reportActionError}</p>}
 
-        <div className="flex w-full gap-1 overflow-x-auto whitespace-nowrap rounded-lg border border-border bg-surface p-1 print:hidden" role="group" aria-label="اختيار التقرير">
+        <div className="flex w-full flex-wrap gap-1.5 rounded-lg border border-border bg-surface p-1.5 print:hidden" role="group" aria-label="اختيار التقرير">
           <button
             type="button"
             onClick={() => setActiveTab("CALENDAR")}
@@ -1523,7 +1529,7 @@ export default function ReportsAndInventoryAuditPage() {
                       key={cell.dateStr}
                       type="button"
                       onClick={() => setSelectedDate(cell.dateStr!)}
-                      className={`min-h-[76px] p-1 sm:h-24 sm:p-2 rounded-xl border text-right flex flex-col justify-between transition-all ${
+                      className={`min-h-[60px] sm:h-24 p-1 sm:p-2 rounded-lg sm:rounded-xl border text-right flex flex-col justify-between min-w-0 overflow-hidden transition-all ${
                         isSel
                           ? "border-brand bg-brand-soft ring-2 ring-brand/30"
                           : hasAny
@@ -1531,21 +1537,35 @@ export default function ReportsAndInventoryAuditPage() {
                           : "border-border bg-white hover:bg-gray-50"
                       }`}
                     >
-                      <div className="flex justify-between items-center w-full">
-                        <span className={`font-black text-sm ${isSel ? "text-brand-dark" : "text-foreground"}`}>{cell.dayNum}</span>
+                      <div className="flex justify-between items-center gap-0.5 w-full min-w-0">
+                        <span className={`font-black text-xs sm:text-sm shrink-0 ${isSel ? "text-brand-dark" : "text-foreground"}`}>{cell.dayNum}</span>
                         {stats && stats.salesCount > 0 && (
-                          <span className="text-[10px] px-1.5 py-0.5 rounded bg-brand text-white font-bold">{stats.salesCount} فاتورة</span>
+                          <>
+                            <span className="sm:hidden text-[9px] px-1 py-0.5 rounded bg-brand text-white font-bold leading-none shrink-0">{stats.salesCount}ف</span>
+                            <span className="hidden sm:inline text-[10px] px-1.5 py-0.5 rounded bg-brand text-white font-bold shrink-0">{stats.salesCount} فاتورة</span>
+                          </>
                         )}
                       </div>
-                      <div className="w-full space-y-0.5 text-[10px] leading-tight sm:text-[11px]">
+                      <div className="w-full space-y-0.5 text-[9px] leading-tight sm:text-[11px] min-w-0">
                         {stats && (stats.salesCount > 0 || stats.returnsTotal > 0) && (
-                          <div className="break-words font-bold text-emerald-700">صافي: {formatCurrency(stats.salesTotal)}</div>
+                          <>
+                            <div className="sm:hidden w-full truncate font-bold text-emerald-700" title={formatCurrency(stats.salesTotal)}>
+                              {Math.round(stats.salesTotal).toLocaleString("en-US")}
+                            </div>
+                            <div className="hidden sm:block break-words font-bold text-emerald-700">صافي: {formatCurrency(stats.salesTotal)}</div>
+                          </>
                         )}
                         {stats && stats.purchCount > 0 && (
-                          <div className="break-words font-bold text-blue-700">توريد: {stats.purchCount}</div>
+                          <div className="hidden sm:block break-words font-bold text-blue-700">توريد: {stats.purchCount}</div>
                         )}
                         {stats && stats.resCount > 0 && (
-                          <div className="break-words font-bold text-amber-700">حجز: {stats.resCount}</div>
+                          <div className="hidden sm:block break-words font-bold text-amber-700">حجز: {stats.resCount}</div>
+                        )}
+                        {stats && (stats.purchCount > 0 || stats.resCount > 0) && (
+                          <div className="sm:hidden flex items-center gap-1 pt-0.5">
+                            {stats.purchCount > 0 && <span className="w-1.5 h-1.5 rounded-full bg-blue-600" aria-label={`توريد ${stats.purchCount}`} />}
+                            {stats.resCount > 0 && <span className="w-1.5 h-1.5 rounded-full bg-amber-500" aria-label={`حجز ${stats.resCount}`} />}
+                          </div>
                         )}
                       </div>
                     </button>

@@ -124,18 +124,34 @@ export async function convertQuotationToInvoiceAction(quotationId: string) {
     .limit(1)
     .maybeSingle();
 
-  const { data: warehouse } = await supabase
-    .from("warehouses")
-    .select("id")
-    .eq("organization_id", profile.organization_id)
-    .eq("is_active", true)
-    .order("name_ar")
-    .limit(1)
-    .maybeSingle();
+  const rawLines = Array.isArray(quotation.lines_json) ? quotation.lines_json : [];
+  const preferredWarehouseId = rawLines[0]?.warehouse_id || null;
+
+  let warehouse: { id: string } | null = null;
+  if (preferredWarehouseId) {
+    const { data: matchedWh } = await supabase
+      .from("warehouses")
+      .select("id")
+      .eq("id", preferredWarehouseId)
+      .eq("organization_id", profile.organization_id)
+      .eq("is_active", true)
+      .maybeSingle();
+    warehouse = matchedWh;
+  }
+  if (!warehouse) {
+    const { data: fallbackWh } = await supabase
+      .from("warehouses")
+      .select("id")
+      .eq("organization_id", profile.organization_id)
+      .eq("is_active", true)
+      .order("name_ar")
+      .limit(1)
+      .maybeSingle();
+    warehouse = fallbackWh;
+  }
 
   if (!warehouse) throw new Error("لا يوجد مخزن نشط يمكن إنشاء الفاتورة له.");
 
-  const rawLines = Array.isArray(quotation.lines_json) ? quotation.lines_json : [];
   const lines = rawLines.map((line: any) => ({
     product_id: line.product_id,
     entered_quantity: Number(line.entered_quantity || line.quantity),

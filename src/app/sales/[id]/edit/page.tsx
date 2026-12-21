@@ -49,7 +49,7 @@ export default function EditSalesInvoicePage() {
           supabase.from("sales_invoices").select("*, sales_invoice_lines(*)").eq("id", invoiceId).single(),
           supabase.from("customers").select("id,name_ar,parent_customer_id").eq("is_active", true).order("name_ar"),
           supabase.from("warehouses").select("id,name_ar").eq("is_active", true),
-          supabase.from("products").select("id,name_ar,base_unit_id,current_sale_price,vat_exempt,vat_rate_override").eq("is_active", true),
+          supabase.from("products").select("id,name_ar,base_unit_id,current_sale_price,bag_weight_kg,vat_exempt,vat_rate_override").eq("is_active", true),
           supabase.from("product_sizes").select("id,product_id,size_label").eq("is_active", true).order("sort_order"),
           supabase.from("units").select("id,code,name_ar"),
           supabase.from("organizations").select("settings").single(),
@@ -284,7 +284,42 @@ export default function EditSalesInvoicePage() {
                 <NumericInput
                   step="0.001"
                   value={l.entered_quantity}
-                  onChange={(e) => setLines((prev) => prev.map((r) => r.key === l.key ? { ...r, entered_quantity: Number(e.target.value) } : r))}
+                  onChange={(e) => {
+                    const nextQty = Number(e.target.value);
+                    setLines((prev) => prev.map((r) => {
+                      if (r.key !== l.key) return r;
+                      let nextWeightKg = r.weight_kg;
+                      let nextWeightTons = r.weight_tons;
+                      const prevQty = Number(r.entered_quantity || 0);
+                      const prevKg = Number(r.weight_kg || 0);
+                      if (nextQty > 0) {
+                        if (prevQty > 0 && prevKg > 0) {
+                          const kgPerUnit = prevKg / prevQty;
+                          const calcKg = Number((nextQty * kgPerUnit).toFixed(3));
+                          nextWeightKg = String(calcKg);
+                          nextWeightTons = String(kgToTons(calcKg));
+                        } else {
+                          const prod = products.find((p) => p.id === r.product_id);
+                          const unit = units.find((u) => u.id === r.entered_unit_id);
+                          if (unit?.code === "TON") {
+                            nextWeightTons = String(nextQty);
+                            nextWeightKg = String(tonsToKg(nextQty));
+                          } else if (unit?.code === "KG") {
+                            nextWeightKg = String(nextQty);
+                            nextWeightTons = String(kgToTons(nextQty));
+                          } else if (prod?.bag_weight_kg) {
+                            const calcKg = Number((nextQty * Number(prod.bag_weight_kg)).toFixed(3));
+                            nextWeightKg = String(calcKg);
+                            nextWeightTons = String(kgToTons(calcKg));
+                          }
+                        }
+                      } else {
+                        nextWeightKg = "";
+                        nextWeightTons = "";
+                      }
+                      return { ...r, entered_quantity: nextQty, weight_kg: nextWeightKg, weight_tons: nextWeightTons };
+                    }));
+                  }}
                   className="w-full h-9 px-2 bg-white border rounded-lg text-center font-bold"
                 />
               </div>
@@ -347,8 +382,18 @@ export default function EditSalesInvoicePage() {
                   className="w-full h-9 px-2 bg-white border rounded-lg text-center font-bold"
                 />
               </div>
-              <div className="md:col-span-2 flex items-center justify-between gap-2">
-                <span className="font-black">{formatCurrency(l.entered_quantity * l.unit_price - (l.line_discount || 0))}</span>
+              <div className="md:col-span-1">
+                <label className="block text-[10px] text-muted font-bold mb-1">خصم البند</label>
+                <NumericInput
+                  step="0.5"
+                  min="0"
+                  value={l.line_discount || 0}
+                  onChange={(e) => setLines((prev) => prev.map((r) => r.key === l.key ? { ...r, line_discount: Math.max(0, Number(e.target.value)) } : r))}
+                  className="w-full h-9 px-2 bg-white border rounded-lg text-center font-bold"
+                />
+              </div>
+              <div className="md:col-span-1 flex items-center justify-between gap-2">
+                <span className="font-black text-[11px]">{formatCurrency(Math.max(0, l.entered_quantity * l.unit_price - (l.line_discount || 0)))}</span>
                 {lines.length > 1 && (
                   <button type="button" onClick={() => setLines((prev) => prev.filter((r) => r.key !== l.key))} className="text-rose-600 p-1">
                     <Trash2 className="w-4 h-4" />
@@ -386,6 +431,16 @@ export default function EditSalesInvoicePage() {
                 <label className="block text-[11px] font-bold mb-1">المدفوع</label>
                 <NumericInput value={paidAmount} onChange={(e) => setPaidAmount(Number(e.target.value))} className="w-full h-9 px-2 border rounded-lg text-xs font-bold" />
               </div>
+            </div>
+            <div>
+              <label className="block text-[11px] font-bold mb-1">ملاحظات الفاتورة</label>
+              <textarea
+                rows={2}
+                value={notes}
+                onChange={(e) => setNotes(e.target.value)}
+                placeholder="ملاحظات إضافية على الفاتورة أو التسليم..."
+                className="w-full p-2 border rounded-lg text-xs"
+              />
             </div>
           </div>
 

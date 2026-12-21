@@ -166,6 +166,7 @@ export default function NewSalesInvoicePage() {
   const [sourceReservationId, setSourceReservationId] = useState<string | null>(null);
   const [notes, setNotes] = useState("");
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const [submitMode, setSubmitMode] = useState<"DRAFT" | "APPROVE" | "RESERVATION" | null>(null);
   const [formError, setFormError] = useState("");
   const [formSuccess, setFormSuccess] = useState("");
   const [lastInvoice, setLastInvoice] = useState<{ id: string; number: string } | null>(null);
@@ -708,6 +709,7 @@ export default function NewSalesInvoicePage() {
   const rejectSubmission = (message: string) => {
     submissionRef.current = false;
     setIsSubmitting(false);
+    setSubmitMode(null);
     setFormError(message);
   };
 
@@ -716,6 +718,7 @@ export default function NewSalesInvoicePage() {
 
     submissionRef.current = true;
     setIsSubmitting(true);
+    setSubmitMode(docMode === "RESERVATION" ? "RESERVATION" : approveImmediately ? "APPROVE" : "DRAFT");
     setFormError("");
     setFormSuccess("");
     setLastInvoice(null);
@@ -928,6 +931,7 @@ export default function NewSalesInvoicePage() {
     } finally {
       submissionRef.current = false;
       setIsSubmitting(false);
+      setSubmitMode(null);
     }
   };
 
@@ -1047,6 +1051,26 @@ export default function NewSalesInvoicePage() {
                 setSelectedCustomerId(cid);
                 const c = availableCustomers.find((x) => x.id === cid);
                 if (c) setPrintCustomerMode(c.printPref);
+                const billing = c?.parentId
+                  ? availableCustomers.find((x) => x.id === c.parentId) || c
+                  : c;
+                if (billing) {
+                  setLines((prev) =>
+                    prev.map((item) => {
+                      if (!item.productId || item.customPriceOverride) return item;
+                      const prod = availableProducts.find((p) => p.id === item.productId);
+                      if (!prod) return item;
+                      const factor = computeUnitFactor(prod, item.enteredUnitCode || prod.baseUnitCode);
+                      const tierPrice =
+                        billing.tier === "VIP"
+                          ? prod.vipPrice
+                          : billing.tier === "WHOLESALE"
+                          ? prod.wholesalePrice
+                          : prod.defaultPrice;
+                      return { ...item, unitPrice: Number((tierPrice * factor).toFixed(2)) };
+                    })
+                  );
+                }
               }}
               className="w-full h-9 px-3 bg-[#f8fafc] border border-border rounded-element text-xs font-bold outline-none focus:border-brand"
             >
@@ -1059,8 +1083,11 @@ export default function NewSalesInvoicePage() {
               ))}
             </select>
             {chosenCustomer && (
-              <div className="mt-1.5 p-2 bg-blue-50 border border-blue-200 rounded-lg text-[11px] text-blue-900">
-                الائتمان المتاح للعميل: {formatCurrency(Math.max(0, (parentCustomer?.creditLimit ?? chosenCustomer.creditLimit) - (parentCustomer?.currentBalance ?? chosenCustomer.currentBalance)))}
+              <div className="mt-1.5 p-2 bg-blue-50 border border-blue-200 rounded-lg text-[11px] text-blue-900 flex items-center justify-between gap-2 flex-wrap">
+                <span>الائتمان المتاح للعميل: {formatCurrency(Math.max(0, (parentCustomer?.creditLimit ?? chosenCustomer.creditLimit) - (parentCustomer?.currentBalance ?? chosenCustomer.currentBalance)))}</span>
+                <span className="px-2 py-0.5 rounded-full bg-white border border-blue-200 font-extrabold text-[10px]">
+                  شريحة السعر: {(parentCustomer?.tier ?? chosenCustomer.tier) === "VIP" ? "VIP" : (parentCustomer?.tier ?? chosenCustomer.tier) === "WHOLESALE" ? "جملة" : "قطاعي"}
+                </span>
               </div>
             )}
             {chosenCustomer?.parentId && parentCustomer && (
@@ -1681,7 +1708,7 @@ export default function NewSalesInvoicePage() {
                     onClick={() => handleSubmit(false)}
                   >
                     <Save className="w-4 h-4" />
-                    <span>حفظ كمسودة</span>
+                    <span>{submitMode === "DRAFT" ? "جاري حفظ المسودة..." : "حفظ كمسودة"}</span>
                   </Button>
                   <Button
                     type="button"
@@ -1691,7 +1718,7 @@ export default function NewSalesInvoicePage() {
                     onClick={() => handleSubmit(true)}
                   >
                     <CheckCircle2 className="w-4 h-4" />
-                    <span>{isSubmitting ? "جاري الاعتماد..." : "اعتماد الفاتورة وصرف المخزن الآن"}</span>
+                    <span>{submitMode === "APPROVE" ? "جاري الاعتماد..." : "اعتماد الفاتورة وصرف المخزن الآن"}</span>
                   </Button>
                 </>
               )}

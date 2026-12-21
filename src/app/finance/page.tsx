@@ -146,9 +146,9 @@ export default function FinancePage() {
         </div>
 
         <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-          <StatCard title="إجمالي الأرصدة النقدية والبنكية" value={formatCurrency(totalCash)} icon={<Wallet className="w-5 h-5 text-brand" />} />
-          <StatCard title="تحويلات مصورة بانتظار المراجعة" value={pendingReceipts.length} subtitle="لم تُضف للخزينة بعد" icon={<Clock className="w-5 h-5 text-amber-600" />} />
-          <StatCard title="حسابات الخزائن والبنوك" value={cashboxes.length} icon={<Wallet className="w-5 h-5 text-blue-600" />} />
+          <StatCard title="إجمالي الأرصدة النقدية والبنكية" value={loading ? "..." : formatCurrency(totalCash)} icon={<Wallet className="w-5 h-5 text-brand" />} />
+          <StatCard title="تحويلات مصورة بانتظار المراجعة" value={loading ? "..." : pendingReceipts.length} subtitle="لم تُضف للخزينة بعد" icon={<Clock className="w-5 h-5 text-amber-600" />} onClick={() => setActiveTab("PENDING_VERIFICATION")} />
+          <StatCard title="حسابات الخزائن والبنوك" value={loading ? "..." : cashboxes.length} icon={<Wallet className="w-5 h-5 text-blue-600" />} onClick={() => setActiveTab("CASHBOXES")} />
         </div>
 
         <div className="flex gap-2 bg-surface p-1.5 rounded-xl border w-fit">
@@ -175,7 +175,11 @@ export default function FinancePage() {
         </div>
 
         {activeTab === "CASHBOXES" && (
-          cashboxes.length === 0 ? (
+          loading ? (
+            <div className="bg-surface border border-border rounded-card p-8 text-center text-xs text-muted shadow-card">
+              جاري تحميل الخزائن والحسابات البنكية...
+            </div>
+          ) : cashboxes.length === 0 ? (
             <div className="bg-surface border border-border rounded-card p-8 text-center text-xs text-muted shadow-card">
               لا توجد خزائن أو حسابات بنكية نشطة مسجلة حالياً. يمكنك إضافتها أو ربطها من صفحة الإعدادات.
             </div>

@@ -25,6 +25,7 @@ import { createClient } from "@/lib/supabase/client";
 import { useInstantQuery } from "@/lib/cache/use-instant-query";
 import { useShell } from "@/components/layout/shell-context";
 import { canAccessPath } from "@/lib/auth/permissions";
+import { computeLowStockAlerts } from "@/lib/low-stock";
 
 interface DashboardSnapshot {
   todaySalesTotal: number;
@@ -35,14 +36,15 @@ interface DashboardSnapshot {
   overLimitCustomers: number;
   recentInvoices: any[];
   lowStockProducts: any[];
+  lowStockTotalCount: number;
 }
 
 export default function DashboardPage() {
-  const { userAccess, accessLoaded } = useShell();
+  const { userAccess, accessLoaded, activeBranchId } = useShell();
   const canAccess = (href: string) =>
     Boolean(accessLoaded && userAccess && canAccessPath(userAccess.roleCode, userAccess.permissions, href));
   const { data, loading } = useInstantQuery<DashboardSnapshot>({
-    key: "page:dashboard",
+    key: `page:dashboard:${activeBranchId || "all"}`,
     tables: ["sales_invoices", "sales_returns", "reservations", "cashboxes", "receipts", "customers", "products", "stock_balances"],
     initialData: {
       todaySalesTotal: 0,
@@ -53,6 +55,7 @@ export default function DashboardPage() {
       overLimitCustomers: 0,
       recentInvoices: [],
       lowStockProducts: [],
+      lowStockTotalCount: 0,
     },
     fetcher: async () => {
       const supabase = createClient();
@@ -106,13 +109,13 @@ export default function DashboardPage() {
           .limit(8),
         loadTodayInvoices(),
         loadSalesReturns(),
-        supabase.from("reservations").select("id,reservation_lines(product_id,base_quantity,fulfilled_base_qty)").in("status", ["RESERVED", "PARTIAL_DELIVERY"]),
+        supabase.from("reservations").select("id,warehouse_id,reservation_lines(product_id,base_quantity,fulfilled_base_qty)").in("status", ["RESERVED", "PARTIAL_DELIVERY"]),
         supabase.from("cashboxes").select("current_balance").eq("is_active", true),
         supabase.from("receipts").select("id").eq("verification_status", "PENDING_REVIEW"),
         supabase.from("customers").select("id,current_balance,credit_limit").is("parent_customer_id", null),
         supabase.from("products").select("id,name_ar,min_reorder_qty,unit:units(name_ar)").eq("is_active", true),
         supabase.from("stock_balances").select("warehouse_id,product_id,balance"),
-        supabase.from("warehouses").select("id,is_scrap_yard").eq("is_active", true),
+        supabase.from("warehouses").select("id,branch_id,is_active,is_scrap_yard").eq("is_active", true),
       ]);
 
       const mappedTodayReturns = (todayReturns || []).map((salesReturn: any) => ({
@@ -129,18 +132,12 @@ export default function DashboardPage() {
         returnsTotal: 0,
         netSalesTotal: 0,
       };
-      const nonScrapWhIds = new Set((activeWhs || []).filter((w: any) => !w.is_scrap_yard).map((w: any) => w.id));
-      const stockByProd = new Map<string, number>();
-      (balances || []).forEach((b: any) => {
-        if (!nonScrapWhIds.has(b.warehouse_id)) return;
-        stockByProd.set(b.product_id, (stockByProd.get(b.product_id) || 0) + Number(b.balance || 0));
-      });
-      const reservedByProd = new Map<string, number>();
-      (res || []).forEach((r: any) => {
-        (r.reservation_lines || []).forEach((rl: any) => {
-          const rem = Math.max(0, Number(rl.base_quantity || 0) - Number(rl.fulfilled_base_qty || 0));
-          reservedByProd.set(rl.product_id, (reservedByProd.get(rl.product_id) || 0) + rem);
-        });
+      const lowStockAlerts = computeLowStockAlerts({
+        products: prods || [],
+        warehouses: activeWhs || [],
+        balances: balances || [],
+        reservations: res || [],
+        branchId: activeBranchId,
       });
 
       return {
@@ -153,13 +150,8 @@ export default function DashboardPage() {
         overLimitCustomers: (custs || []).filter(
           (c: any) => Number(c.credit_limit || 0) > 0 && Number(c.current_balance || 0) > Number(c.credit_limit || 0)
         ).length,
-        lowStockProducts: (prods || [])
-          .map((p: any) => ({
-            ...p,
-            qty: Number(((stockByProd.get(p.id) || 0) - (reservedByProd.get(p.id) || 0)).toFixed(3)),
-          }))
-          .filter((p: any) => Number(p.min_reorder_qty || 0) > 0 && p.qty <= Number(p.min_reorder_qty || 0))
-          .slice(0, 6),
+        lowStockProducts: lowStockAlerts.slice(0, 6),
+        lowStockTotalCount: lowStockAlerts.length,
       };
     },
   });
@@ -173,6 +165,7 @@ export default function DashboardPage() {
     overLimitCustomers,
     recentInvoices,
     lowStockProducts,
+    lowStockTotalCount,
   } = data;
 
   return (
@@ -222,51 +215,93 @@ export default function DashboardPage() {
             value={loading ? "..." : formatCurrency(todaySalesTotal)}
             subtitle={`${todaySalesCount} فاتورة معتمدة اليوم`}
             icon={<TrendingUp className="w-5 h-5 text-status-green" />}
+            href={canAccess("/sales") ? "/sales" : undefined}
           />
           <StatCard
             title="حجوزات العملاء النشطة"
             value={loading ? "..." : `${activeReservationsCount} حجز`}
             subtitle="غير مخصومة من المخزن الفعلي"
             icon={<BookmarkCheck className="w-5 h-5 text-blue-600" />}
+            href={canAccess("/reservations") ? "/reservations" : undefined}
           />
           <StatCard
             title="إجمالي الخزينة والبنوك"
             value={loading ? "..." : formatCurrency(cashTotal)}
             subtitle="رصيد حي ومعتمد"
             icon={<Wallet className="w-5 h-5 text-brand" />}
+            href={canAccess("/finance") ? "/finance" : undefined}
           />
           <StatCard
             title="تنبيهات تحتاج انتباهك"
-            value={loading ? "..." : `${pendingTransfers + overLimitCustomers + lowStockProducts.length} تنبيه`}
-            subtitle={`${pendingTransfers} تحويل | ${overLimitCustomers} متجاوز | ${lowStockProducts.length} نواقص مخزون`}
+            value={loading ? "..." : `${pendingTransfers + overLimitCustomers + lowStockTotalCount} تنبيه`}
+            subtitle={`${pendingTransfers} تحويل | ${overLimitCustomers} متجاوز | ${lowStockTotalCount} نواقص مخزون`}
             icon={<AlertTriangle className="w-5 h-5 text-status-amber" />}
+            href={
+              pendingTransfers > 0 && canAccess("/finance")
+                ? "/finance"
+                : lowStockTotalCount > 0 && canAccess("/inventory")
+                ? "/inventory"
+                : overLimitCustomers > 0 && canAccess("/customers")
+                ? "/customers"
+                : canAccess("/inventory")
+                ? "/inventory"
+                : undefined
+            }
           />
         </div>
 
         {pendingTransfers > 0 && (
-          <div className="p-3.5 bg-amber-50 border border-amber-200 rounded-card flex items-center justify-between gap-3 text-xs">
+          <Link
+            href="/finance"
+            className="p-3.5 bg-amber-50 hover:bg-amber-100/80 border border-amber-200 rounded-card flex items-center justify-between gap-3 text-xs transition-colors"
+          >
             <div className="flex items-center gap-2 font-bold text-amber-900">
               <Clock className="w-4 h-4 text-amber-600" />
               <span>يوجد {pendingTransfers} إيصال تحويل مصور بانتظار المراجعة والاعتماد من الخزينة</span>
             </div>
-            <Link href="/finance" className={buttonVariants({ size: "sm", variant: "default" })}>
+            <span className={buttonVariants({ size: "sm", variant: "default" })}>
               مراجعة الآن
-            </Link>
-          </div>
+            </span>
+          </Link>
         )}
 
         <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
           <div className="lg:col-span-2 bg-surface border border-border rounded-card p-5 shadow-card">
             <div className="flex items-center justify-between mb-4 pb-3 border-b border-border">
               <div>
-                <h2 className="text-sm font-extrabold">أحدث الفواتير المسجلة على Supabase</h2>
+                <h2 className="text-sm font-extrabold">أحدث الفواتير المسجلة</h2>
               </div>
               <Link href="/sales" className={buttonVariants({ variant: "ghost", size: "sm", className: "text-brand text-xs" })}>
                 <span>عرض الكل</span>
                 <ArrowUpRight className="w-3.5 h-3.5 mr-1" />
               </Link>
             </div>
-            <div className="overflow-x-auto">
+            <div className="divide-y divide-border/70 sm:hidden">
+              {loading ? (
+                <p className="py-6 text-center text-xs text-muted">جاري تحميل أحدث الفواتير...</p>
+              ) : recentInvoices.length === 0 ? (
+                <p className="py-6 text-center text-xs text-muted">لا توجد فواتير مسجلة بعد — ابدأ بإصدار أول فاتورة!</p>
+              ) : recentInvoices.map((inv) => (
+                <Link
+                  key={inv.id}
+                  href={`/sales/${inv.id}`}
+                  className="py-3 flex items-center justify-between gap-2 text-xs hover:bg-orange-50/40 transition-colors"
+                >
+                  <div className="min-w-0">
+                    <div className="font-extrabold text-brand">{inv.invoice_number}</div>
+                    <div className="font-bold text-foreground truncate">{inv.customer?.name_ar || "عميل نقدي"}</div>
+                    <div className="text-[11px] text-muted">{formatDate(inv.invoice_date)}</div>
+                  </div>
+                  <div className="text-left shrink-0 space-y-1">
+                    <div className="font-black text-foreground">{formatCurrency(Number(inv.total_amount))}</div>
+                    <StatusBadge variant={inv.status === "APPROVED" ? "green" : inv.status === "CANCELLED" ? "red" : "amber"}>
+                      {inv.status === "APPROVED" ? "معتمدة" : inv.status === "COMPLETED" ? "مكتملة" : inv.status === "DRAFT" ? "مسودة" : inv.status === "CANCELLED" ? "ملغاة" : "غير معروفة"}
+                    </StatusBadge>
+                  </div>
+                </Link>
+              ))}
+            </div>
+            <div className="hidden sm:block overflow-x-auto">
               <table className="w-full text-right text-xs">
                 <thead>
                   <tr className="text-muted border-b">
@@ -283,17 +318,25 @@ export default function DashboardPage() {
                   ) : recentInvoices.length === 0 ? (
                     <tr><td colSpan={5} className="py-6 text-center text-muted">لا توجد فواتير مسجلة بعد — ابدأ بإصدار أول فاتورة!</td></tr>
                   ) : recentInvoices.map((inv) => (
-                    <tr key={inv.id} className="hover:bg-gray-50">
+                    <tr key={inv.id} className="hover:bg-orange-50/40 transition-colors cursor-pointer">
                       <td className="py-2.5 font-extrabold text-brand">
-                        <Link href={`/sales/${inv.id}`}>{inv.invoice_number}</Link>
+                        <Link href={`/sales/${inv.id}`} className="block hover:underline">{inv.invoice_number}</Link>
                       </td>
-                      <td className="py-2.5 font-bold">{inv.customer?.name_ar || "عميل نقدي"}</td>
-                      <td className="py-2.5 text-muted">{formatDate(inv.invoice_date)}</td>
-                      <td className="py-2.5 font-black">{formatCurrency(Number(inv.total_amount))}</td>
+                      <td className="py-2.5 font-bold">
+                        <Link href={`/sales/${inv.id}`} className="block">{inv.customer?.name_ar || "عميل نقدي"}</Link>
+                      </td>
+                      <td className="py-2.5 text-muted">
+                        <Link href={`/sales/${inv.id}`} className="block">{formatDate(inv.invoice_date)}</Link>
+                      </td>
+                      <td className="py-2.5 font-black">
+                        <Link href={`/sales/${inv.id}`} className="block">{formatCurrency(Number(inv.total_amount))}</Link>
+                      </td>
                       <td className="py-2.5">
-                        <StatusBadge variant={inv.status === "APPROVED" ? "green" : inv.status === "CANCELLED" ? "red" : "amber"}>
-                          {inv.status === "APPROVED" ? "معتمدة" : inv.status === "COMPLETED" ? "مكتملة" : inv.status === "DRAFT" ? "مسودة" : inv.status === "CANCELLED" ? "ملغاة" : "غير معروفة"}
-                        </StatusBadge>
+                        <Link href={`/sales/${inv.id}`} className="inline-block">
+                          <StatusBadge variant={inv.status === "APPROVED" ? "green" : inv.status === "CANCELLED" ? "red" : "amber"}>
+                            {inv.status === "APPROVED" ? "معتمدة" : inv.status === "COMPLETED" ? "مكتملة" : inv.status === "DRAFT" ? "مسودة" : inv.status === "CANCELLED" ? "ملغاة" : "غير معروفة"}
+                          </StatusBadge>
+                        </Link>
                       </td>
                     </tr>
                   ))}
@@ -303,16 +346,30 @@ export default function DashboardPage() {
           </div>
 
           <div className="bg-surface border border-border rounded-card p-5 shadow-card space-y-3">
-            <h2 className="text-sm font-extrabold border-b pb-2">نواقص حد الطلب بالمخازن</h2>
+            <div className="flex items-center justify-between border-b pb-2">
+              <h2 className="text-sm font-extrabold">نواقص حد الطلب بالمخازن</h2>
+              {canAccess("/inventory") && (
+                <Link href="/inventory" className="text-[11px] font-bold text-brand hover:underline flex items-center gap-0.5">
+                  <span>عرض المخزون</span>
+                  <ArrowUpRight className="w-3 h-3" />
+                </Link>
+              )}
+            </div>
             {loading ? (
               <p className="text-xs text-muted">جاري فحص أرصدة المخزون...</p>
             ) : lowStockProducts.length === 0 ? (
-              <p className="text-xs text-emerald-700 font-bold">كل الأصناف فوق الحد الأدنى أو بانتظار التوريد.</p>
+              <Link href="/inventory" className="block p-3 bg-emerald-50/70 border border-emerald-200 rounded-lg text-xs text-emerald-700 font-bold hover:bg-emerald-50 transition-colors">
+                كل الأصناف فوق الحد الأدنى أو بانتظار التوريد.
+              </Link>
             ) : lowStockProducts.map((p) => (
-              <div key={p.id} className="p-2.5 bg-amber-50/70 border border-amber-200 rounded-lg flex justify-between text-xs">
-                <span className="font-bold">{p.name_ar}</span>
-                <span className="font-black text-rose-600">{p.qty} {p.unit?.name_ar}</span>
-              </div>
+              <Link
+                key={p.id}
+                href="/inventory"
+                className="p-2.5 bg-amber-50/70 hover:bg-amber-100/80 border border-amber-200 rounded-lg flex justify-between items-center gap-2 text-xs transition-colors"
+              >
+                <span className="font-bold truncate">{p.name_ar}</span>
+                <span className="font-black text-rose-600 shrink-0">{p.qty} {p.unit?.name_ar}</span>
+              </Link>
             ))}
           </div>
         </div>

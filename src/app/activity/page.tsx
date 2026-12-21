@@ -250,9 +250,41 @@ export default function ActivityPage() {
           </div>
         </div>
 
-        {/* Audit Logs Table */}
+        {/* Audit Logs Table / Mobile Cards */}
         <div className="bg-white rounded-xl border border-gray-200 shadow-xs overflow-hidden">
-          <div role="region" aria-label="سجل الحركات" tabIndex={0} className="overflow-x-auto focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand">
+          <div className="divide-y divide-gray-100 md:hidden">
+            {filteredLogs.length === 0 && (
+              <p className="py-8 text-center text-xs text-gray-500">
+                {loading ? "جاري تحميل سجل الحركات..." : "لا توجد حركات مسجلة"}
+              </p>
+            )}
+            {filteredLogs.map((log) => (
+              <article key={log.id} className="p-4 space-y-2 text-xs">
+                <div className="flex items-start justify-between gap-2">
+                  <div className="min-w-0">
+                    <span className={`inline-block px-2 py-0.5 rounded-full text-[10px] font-bold border ${getActionBadgeColor(log.action)}`}>
+                      {log.action_label_ar}
+                    </span>
+                    <div className="font-bold text-gray-900 mt-1 truncate">{log.user_name} · <span className="font-normal text-gray-500">{log.user_role}</span></div>
+                  </div>
+                  <span className="text-[10px] font-mono text-gray-400 shrink-0">{log.created_at}</span>
+                </div>
+                <p className="text-gray-700 leading-relaxed">{log.summary}</p>
+                <div className="flex justify-end">
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    onClick={() => setSelectedLog(log)}
+                    className="text-xs flex items-center gap-1 h-8"
+                  >
+                    <FileCode className="w-3.5 h-3.5 text-primary" />
+                    <span>عرض التفاصيل</span>
+                  </Button>
+                </div>
+              </article>
+            ))}
+          </div>
+          <div role="region" aria-label="سجل الحركات" tabIndex={0} className="hidden md:block overflow-x-auto focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand">
             <table className="w-full min-w-[920px] text-right text-xs">
               <thead className="bg-gray-50 border-b border-gray-200 text-gray-600 font-semibold">
                 <tr>

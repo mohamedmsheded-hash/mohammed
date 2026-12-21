@@ -758,6 +758,14 @@ export default function ProductsPage() {
                   });
                   setSettingsBusy(false);
                   if (!res.success) { setSettingsError(res.message); return; }
+                  if (res.size) {
+                    mutate((prev) => {
+                      const nextSizes = editingSizeId
+                        ? prev.sizes.map((s) => (s.id === editingSizeId ? res.size : s))
+                        : [...prev.sizes, res.size];
+                      return { ...prev, sizes: nextSizes };
+                    });
+                  }
                   setEditingSizeId(null);
                   setNewSizeLabel("");
                   setNewSizeDiameter("");

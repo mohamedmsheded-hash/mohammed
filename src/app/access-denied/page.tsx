@@ -2,7 +2,8 @@
 
 import { useState } from "react";
 import { useRouter } from "next/navigation";
-import { LogOut, ShieldX } from "lucide-react";
+import Link from "next/link";
+import { Home, LogOut, ShieldX } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { createClient } from "@/lib/supabase/client";
 
@@ -40,10 +41,19 @@ export default function AccessDeniedPage() {
           هذا الحساب غير نشط أو لا يملك صلاحية فتح الصفحة المطلوبة. تواصل مع مالك النظام لتحديث حسابك.
         </p>
         {error && <p role="alert" className="mt-4 rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs font-bold text-rose-800">{error}</p>}
-        <Button type="button" className="mt-6 w-full" onClick={signOut} disabled={loading}>
-          <LogOut className="ml-2 h-4 w-4" />
-          {loading ? "جارٍ تسجيل الخروج..." : "تسجيل الخروج"}
-        </Button>
+        <div className="mt-6 flex flex-col gap-2.5">
+          <Link
+            href="/"
+            className="inline-flex h-10 w-full items-center justify-center gap-2 rounded-lg border border-gray-200 bg-white px-4 text-sm font-bold text-gray-800 transition-colors hover:bg-gray-50"
+          >
+            <Home className="h-4 w-4" />
+            العودة إلى لوحة التحكم
+          </Link>
+          <Button type="button" className="w-full" onClick={signOut} disabled={loading}>
+            <LogOut className="ml-2 h-4 w-4" />
+            {loading ? "جارٍ تسجيل الخروج..." : "تسجيل الخروج"}
+          </Button>
+        </div>
       </section>
     </main>
   );

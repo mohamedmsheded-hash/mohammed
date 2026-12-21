@@ -155,16 +155,113 @@ export default function ContractorsPage() {
         {errorMsg && <p role="alert" className="rounded-lg border border-rose-200 bg-rose-50 p-3 text-xs font-bold text-rose-800">{errorMsg}</p>}
         {successMsg && <p role="status" className="rounded-lg border border-emerald-200 bg-emerald-50 p-3 text-xs font-bold text-emerald-800">{successMsg}</p>}
 
-        <div className="rounded-card border border-border bg-surface shadow-card overflow-x-auto">
-          <table className="w-full min-w-[780px] text-right text-xs">
+        <div className="rounded-card border border-border bg-surface shadow-card overflow-hidden">
+          <div className="divide-y divide-border/70 md:hidden">
+            {loading ? (
+              <p className="p-8 text-center text-xs text-muted">جارٍ التحميل...</p>
+            ) : contractors.length === 0 ? (
+              <p className="p-8 text-center text-xs text-muted">لم يُضف أي مقاول بعد. أضف أول مقاول من الزر بالأعلى.</p>
+            ) : contractors.map((c) => {
+              const stats = salesByContractor.get(c.id) || { count: 0, total: 0, commission: 0 };
+              return (
+                <article key={c.id} className="p-4 space-y-3 text-xs">
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="min-w-0">
+                      <h2 className="font-bold text-sm text-foreground truncate">{c.name_ar}</h2>
+                      <p className="text-[11px] text-muted mt-0.5"><Phone className="w-3 h-3 inline ml-1" />{c.phone || "-"} · {c.code}</p>
+                    </div>
+                    <strong className="font-black text-emerald-700 shrink-0">{formatCurrency(Number(c.current_balance || 0))}</strong>
+                  </div>
+                  <div className="grid grid-cols-2 gap-2 rounded-lg bg-[#f8fafc] p-2.5">
+                    <div>
+                      <span className="block text-[10px] text-muted">نظام العمولة</span>
+                      <strong className="font-bold">
+                        {c.commission_type === "PERCENT"
+                          ? `${c.commission_value}%`
+                          : formatCurrency(Number(c.commission_value))}
+                      </strong>
+                    </div>
+                    <div>
+                      <span className="block text-[10px] text-muted">مبيعات جلبها</span>
+                      <strong className="font-bold">{stats.count} فاتورة ({formatCurrency(stats.total)})</strong>
+                    </div>
+                  </div>
+                  <div className="flex flex-wrap gap-1.5">
+                    <Button size="sm" variant="soft" onClick={() => void openStatement(c)}>
+                      <FileText className="w-3.5 h-3.5" />
+                      <span>المبيعات والعمولات</span>
+                    </Button>
+                    <Button
+                      size="sm"
+                      variant="default"
+                      onClick={() => {
+                        setSettleTarget(c);
+                        setSettleAmount(Math.max(0, Number(c.current_balance || 0)));
+                        setSettleNotes("");
+                        setErrorMsg("");
+                      }}
+                    >
+                      <Wallet className="w-3.5 h-3.5" />
+                      <span>صرف عمولة</span>
+                    </Button>
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      onClick={() => {
+                        setEditingId(c.id);
+                        setErrorMsg("");
+                        setFormData({
+                          name_ar: c.name_ar,
+                          phone: c.phone || "",
+                          national_id: c.national_id || "",
+                          address: c.address || "",
+                          commission_type: c.commission_type,
+                          commission_value: Number(c.commission_value),
+                          notes: c.notes || "",
+                          is_active: c.is_active,
+                        });
+                        setShowModal(true);
+                      }}
+                    >
+                      <Edit3 className="w-3.5 h-3.5" />
+                      <span>تعديل</span>
+                    </Button>
+                    <Button
+                      size="sm"
+                      variant="destructive"
+                      disabled={busy}
+                      onClick={async () => {
+                        if (!confirm(`حذف المقاول "${c.name_ar}"؟`)) return;
+                        setBusy(true);
+                        setErrorMsg("");
+                        const res = await deleteContractorAction(c.id);
+                        setBusy(false);
+                        if (!res.success) {
+                          setErrorMsg(res.message);
+                          return;
+                        }
+                        setSuccessMsg("تم حذف المقاول بنجاح.");
+                        await loadData(true);
+                      }}
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                      <span>حذف</span>
+                    </Button>
+                  </div>
+                </article>
+              );
+            })}
+          </div>
+          <div className="hidden md:block overflow-x-auto">
+          <table className="w-full text-right text-xs">
             <thead className="bg-[#f8fafc] border-b border-border text-muted">
               <tr>
-                <th className="p-3.5 font-extrabold">المقاول</th>
-                <th className="p-3.5 font-extrabold">الهاتف</th>
-                <th className="p-3.5 font-extrabold">نظام العمولة</th>
-                <th className="p-3.5 font-extrabold text-center">مبيعات جلبها</th>
-                <th className="p-3.5 font-extrabold text-center">الرصيد المستحق له</th>
-                <th className="p-3.5 font-extrabold text-center">إجراءات</th>
+                <th className="p-3 font-extrabold">المقاول</th>
+                <th className="p-3 font-extrabold">الهاتف</th>
+                <th className="p-3 font-extrabold">نظام العمولة</th>
+                <th className="p-3 font-extrabold text-center">مبيعات جلبها</th>
+                <th className="p-3 font-extrabold text-center">الرصيد المستحق</th>
+                <th className="p-3 font-extrabold text-center">إجراءات</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-border/70">
@@ -191,8 +288,8 @@ export default function ContractorsPage() {
                       <span className="block text-[10px] text-muted">{formatCurrency(stats.total)}</span>
                     </td>
                     <td className="p-3.5 text-center font-black text-emerald-700">{formatCurrency(Number(c.current_balance || 0))}</td>
-                    <td className="p-3.5">
-                      <div className="flex justify-center gap-1.5">
+                    <td className="p-3">
+                      <div className="flex flex-wrap justify-center gap-1.5">
                         <Button size="sm" variant="soft" onClick={() => void openStatement(c)}>
                           <FileText className="w-3.5 h-3.5" />
                           <span>المبيعات والعمولات</span>
@@ -262,6 +359,7 @@ export default function ContractorsPage() {
               })}
             </tbody>
           </table>
+          </div>
         </div>
       </div>
 

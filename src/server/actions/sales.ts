@@ -595,10 +595,13 @@ export async function editSalesInvoiceAction(input: z.input<typeof EditInvoiceSc
   if (invoiceError || !invoice) return { success: false, error: "الفاتورة غير موجودة في المؤسسة الحالية" };
 
   const productIds = [...new Set(validated.lines.map((line) => line.product_id))];
-  const [{ data: products, error: productsError }, { data: organizationTax, error: taxSettingsError }] = await Promise.all([
+  const unitIds = [...new Set(validated.lines.map((line) => line.entered_unit_id))];
+  const [{ data: products, error: productsError }, { data: unitRows }, { data: organizationTax, error: taxSettingsError }] = await Promise.all([
     supabase.from("products").select("id,vat_exempt,vat_rate_override").in("id", productIds),
+    supabase.from("units").select("id,name_ar").in("id", unitIds),
     supabase.from("organizations").select("settings").eq("id", profile.organization_id).single(),
   ]);
+  const unitNameMap = new Map((unitRows || []).map((unit) => [unit.id, unit.name_ar]));
   if (productsError || !products || products.length !== productIds.length) {
     return { success: false, error: "تعذر تحميل إعدادات الضريبة للأصناف المحددة" };
   }
@@ -659,6 +662,7 @@ export async function editSalesInvoiceAction(input: z.input<typeof EditInvoiceSc
       size_label_snap: line.size_label_snap || null,
       entered_quantity: line.entered_quantity,
       entered_unit_id: line.entered_unit_id,
+      unit_name_snap: unitNameMap.get(line.entered_unit_id) || "",
       conversion_factor: line.conversion_factor,
       base_quantity: line.base_quantity || Number((line.entered_quantity * line.conversion_factor).toFixed(3)),
       unit_price_snap: line.unit_price,

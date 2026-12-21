@@ -43,9 +43,15 @@ interface QuoteRow {
   notes?: string;
 }
 
-interface CustomerOption { id: string; name_ar: string }
-interface ProductOption { id: string; name_ar: string; base_unit_id: string; current_sale_price: number }
+interface CustomerOption { id: string; name_ar: string; customer_tier?: string | null }
+interface ProductOption { id: string; name_ar: string; base_unit_id: string; current_sale_price: number; wholesale_price: number; vip_price: number }
 interface WarehouseOption { id: string; name_ar: string }
+
+function resolveTierPrice(product: ProductOption, tier?: string | null): number {
+  if (tier === "VIP" && product.vip_price > 0) return product.vip_price;
+  if (tier === "WHOLESALE" && product.wholesale_price > 0) return product.wholesale_price;
+  return product.current_sale_price;
+}
 
 export default function QuotesPage() {
   const [quotes, setQuotes] = useState<QuoteRow[]>([]);
@@ -56,6 +62,8 @@ export default function QuotesPage() {
   const [searchTerm, setSearchTerm] = useState("");
   const [statusFilter, setStatusFilter] = useState("ALL");
   const [isModalOpen, setIsModalOpen] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [loading, setLoading] = useState(true);
 
   // Form state
   const [formData, setFormData] = useState({
@@ -72,18 +80,20 @@ export default function QuotesPage() {
     notes: "",
   });
 
-  useEffect(() => {
+  const loadQuotesData = async () => {
+    setLoading(true);
     const supabase = createClient();
-    void (async () => {
-      const [quotesResult, reservationsResult, customersResult, productsResult, warehousesResult] = await Promise.all([
-        supabase.from("quotations").select("id,quote_number,customer_name_snap,quote_date,expiry_date,items_summary,total_amount,status,converted_doc_number,notes").order("created_at", { ascending: false }),
-        supabase.from("reservations").select("id,reservation_number,customer:customers(name_ar),reservation_date,expiry_date,status,total_amount,notes").order("created_at", { ascending: false }).limit(100),
-        supabase.from("customers").select("id,name_ar").is("parent_customer_id", null).eq("is_active", true).order("name_ar"),
-        supabase.from("products").select("id,name_ar,base_unit_id,current_sale_price").eq("is_active", true).order("name_ar"),
-        supabase.from("warehouses").select("id,name_ar").eq("is_active", true).order("name_ar"),
-      ]);
+    const [quotesResult, reservationsResult, customersResult, productsResult, warehousesResult] = await Promise.all([
+      supabase.from("quotations").select("id,quote_number,customer_name_snap,quote_date,expiry_date,items_summary,total_amount,status,converted_doc_number,lines_json,notes").order("created_at", { ascending: false }),
+      supabase.from("reservations").select("id,reservation_number,customer:customers(name_ar),reservation_date,expiry_date,status,total_amount,notes").order("created_at", { ascending: false }).limit(100),
+      supabase.from("customers").select("id,name_ar,customer_tier").is("parent_customer_id", null).eq("is_active", true).order("name_ar"),
+      supabase.from("products").select("id,name_ar,base_unit_id,current_sale_price,wholesale_price,vip_price").eq("is_active", true).order("name_ar"),
+      supabase.from("warehouses").select("id,name_ar").eq("is_active", true).order("name_ar"),
+    ]);
 
-      const quoteRows: QuoteRow[] = (quotesResult.data || []).map((q: any) => ({
+    const quoteRows: QuoteRow[] = (quotesResult.data || []).map((q: any) => {
+      const firstLine = Array.isArray(q.lines_json) ? q.lines_json[0] : null;
+      return {
         id: q.id,
         quote_number: q.quote_number,
         customer_name: q.customer_name_snap,
@@ -91,31 +101,41 @@ export default function QuotesPage() {
         expiry_date: q.expiry_date,
         items_summary: q.items_summary || "-",
         total_amount: Number(q.total_amount || 0),
-        is_stock_reserved: false,
+        is_stock_reserved: Boolean(firstLine?.is_stock_reserved),
         status: q.status === "CONVERTED_INVOICE" || q.status === "CONVERTED_RESERVATION" ? "CONVERTED" : q.status,
         created_by_name: "",
         converted_invoice_number: q.converted_doc_number || undefined,
         notes: q.notes || undefined,
-      }));
-      const reservationRows: QuoteRow[] = (reservationsResult.data || []).map((r: any) => ({
-        id: r.id,
-        quote_number: r.reservation_number,
-        customer_name: r.customer?.name_ar || "عميل",
-        quote_date: r.reservation_date,
-        expiry_date: r.expiry_date || r.reservation_date,
-        items_summary: "حجز مخزني",
-        total_amount: Number(r.total_amount || 0),
-        is_stock_reserved: true,
-        status: r.status === "CANCELLED" ? "REJECTED" : r.status === "COMPLETED" ? "CONVERTED" : "ACTIVE",
-        created_by_name: "",
-        notes: r.notes || undefined,
-      }));
-      setReservations(reservationRows);
-      setQuotes([...quoteRows, ...reservationRows]);
-      setCustomers(customersResult.data || []);
-      setProducts((productsResult.data || []).map((p: any) => ({ ...p, current_sale_price: Number(p.current_sale_price || 0) })));
-      setWarehouses(warehousesResult.data || []);
-    })();
+      };
+    });
+    const reservationRows: QuoteRow[] = (reservationsResult.data || []).map((r: any) => ({
+      id: r.id,
+      quote_number: r.reservation_number,
+      customer_name: r.customer?.name_ar || "عميل",
+      quote_date: r.reservation_date,
+      expiry_date: r.expiry_date || r.reservation_date,
+      items_summary: "حجز مخزني",
+      total_amount: Number(r.total_amount || 0),
+      is_stock_reserved: true,
+      status: r.status === "CANCELLED" ? "REJECTED" : r.status === "COMPLETED" ? "CONVERTED" : "ACTIVE",
+      created_by_name: "",
+      notes: r.notes || undefined,
+    }));
+    setReservations(reservationRows);
+    setQuotes([...quoteRows, ...reservationRows]);
+    setCustomers(customersResult.data || []);
+    setProducts((productsResult.data || []).map((p: any) => ({
+      ...p,
+      current_sale_price: Number(p.current_sale_price || 0),
+      wholesale_price: Number(p.wholesale_price || p.current_sale_price || 0),
+      vip_price: Number(p.vip_price || p.current_sale_price || 0),
+    })));
+    setWarehouses(warehousesResult.data || []);
+    setLoading(false);
+  };
+
+  useEffect(() => {
+    void loadQuotesData();
   }, []);
 
   const filteredQuotes = quotes.filter((q) => {
@@ -146,7 +166,7 @@ export default function QuotesPage() {
     try {
       const result = await convertQuotationToInvoiceAction(quote.id);
       alert(`تم إنشاء فاتورة مبيعات مسودة ${result.invoiceNumber}.`);
-      window.location.reload();
+      await loadQuotesData();
     } catch (error) {
       alert(error instanceof Error ? error.message : "تعذر تحويل عرض السعر إلى فاتورة.");
     }
@@ -159,6 +179,7 @@ export default function QuotesPage() {
       return;
     }
 
+    setSaving(true);
     try {
       const today = new Date();
       const expiry = new Date(today);
@@ -174,7 +195,13 @@ export default function QuotesPage() {
         unit_price: formData.unit_price,
         line_discount: 0,
         is_scrap: false,
+        warehouse_id: formData.warehouse_id || null,
+        is_stock_reserved: formData.is_stock_reserved,
       };
+
+      if (formData.is_stock_reserved && !formData.warehouse_id) {
+        throw new Error("يلزم اختيار مخزن للحجز.");
+      }
 
       await createQuotationAction({
         customer_id: formData.customer_id,
@@ -187,8 +214,7 @@ export default function QuotesPage() {
         notes: formData.notes,
       });
 
-      if (formData.is_stock_reserved) {
-        if (!formData.warehouse_id) throw new Error("يلزم اختيار مخزن للحجز.");
+      if (formData.is_stock_reserved && formData.warehouse_id) {
         await createReservationAction({
           warehouse_id: formData.warehouse_id,
           customer_id: formData.customer_id,
@@ -209,9 +235,11 @@ export default function QuotesPage() {
       }
 
       setIsModalOpen(false);
-      window.location.reload();
+      await loadQuotesData();
     } catch (error) {
       alert(error instanceof Error ? error.message : "فشل حفظ عرض السعر.");
+    } finally {
+      setSaving(false);
     }
   };
 
@@ -305,14 +333,64 @@ export default function QuotesPage() {
           </div>
         </div>
 
-        {/* Quotes Table */}
+        {/* Quotes Table / Mobile Cards */}
         <div className="bg-white rounded-xl border border-gray-200 shadow-xs overflow-hidden">
-          <div className="overflow-x-auto">
+          <div className="divide-y divide-gray-100 md:hidden">
+            {loading && <p className="py-8 text-center text-xs text-gray-500">جاري تحميل عروض الأسعار والحجوزات...</p>}
+            {!loading && filteredQuotes.length === 0 && <p className="py-8 text-center text-xs text-gray-500">لا توجد عروض أو حجوزات مسجلة</p>}
+            {!loading && filteredQuotes.map((quote) => (
+              <article key={quote.id} className="p-4 space-y-2.5 text-xs">
+                <div className="flex items-start justify-between gap-2">
+                  <div className="min-w-0">
+                    <div className="font-mono font-bold text-gray-900 text-sm">{quote.quote_number}</div>
+                    <div className="text-[11px] text-gray-400">{quote.quote_date} · ينتهي: {quote.expiry_date}</div>
+                  </div>
+                  <div className="shrink-0">
+                    {quote.status === "ACTIVE" && (
+                      <span className="inline-block text-[10px] font-bold text-emerald-700 bg-emerald-50 px-2 py-0.5 rounded-full border border-emerald-200">سارٍ وفعال</span>
+                    )}
+                    {quote.status === "CONVERTED" && (
+                      <span className="inline-block text-[10px] font-bold text-blue-700 bg-blue-50 px-2 py-0.5 rounded-full border border-blue-200">تم التحويل</span>
+                    )}
+                    {quote.status === "EXPIRED" && (
+                      <span className="inline-block text-[10px] font-medium text-rose-700 bg-rose-50 px-2 py-0.5 rounded-full border border-rose-200">منتهي</span>
+                    )}
+                    {quote.status === "REJECTED" && (
+                      <span className="inline-block text-[10px] font-medium text-rose-700 bg-rose-50 px-2 py-0.5 rounded-full border border-rose-200">ملغي / مرفوض</span>
+                    )}
+                  </div>
+                </div>
+                <div className="font-bold text-gray-900">{quote.customer_name}</div>
+                <div className="text-gray-700">{quote.items_summary}</div>
+                <div className="flex items-center justify-between gap-2 pt-1">
+                  <div>
+                    <span className="font-mono font-bold text-gray-900 text-sm">{formatCurrency(quote.total_amount)}</span>
+                    {quote.is_stock_reserved && (
+                      <span className="mr-2 inline-flex items-center gap-1 text-[10px] font-semibold text-amber-700 bg-amber-50 px-2 py-0.5 rounded-full border border-amber-200">
+                        <Lock className="w-2.5 h-2.5" /> محجوز
+                      </span>
+                    )}
+                  </div>
+                  {quote.status === "ACTIVE" && (
+                    <Button
+                      size="sm"
+                      onClick={() => handleConvertToInvoice(quote)}
+                      className="bg-primary hover:bg-primary-hover text-white text-xs px-3 py-1.5 flex items-center gap-1"
+                    >
+                      <Receipt className="w-3.5 h-3.5" />
+                      <span>تحويل لفاتورة</span>
+                    </Button>
+                  )}
+                </div>
+              </article>
+            ))}
+          </div>
+          <div className="hidden md:block overflow-x-auto">
             <table className="w-full text-right text-xs">
               <thead className="bg-gray-50 border-b border-gray-200 text-gray-600 font-semibold">
                 <tr>
                   <th className="py-3 px-4">رقم العرض والتاريخ</th>
-                  <th className="py-3 px-4">العميل / المقاول</th>
+                  <th className="py-3 px-4">العميل</th>
                   <th className="py-3 px-4">الأصناف والكميات</th>
                   <th className="py-3 px-4">تاريخ انتهاء السريان</th>
                   <th className="py-3 px-4">إجمالي القيمة التقديرية</th>
@@ -322,7 +400,8 @@ export default function QuotesPage() {
                 </tr>
               </thead>
               <tbody className="divide-y divide-gray-100">
-                {filteredQuotes.length === 0 && <tr><td colSpan={8} className="py-8 text-center text-gray-500">لا توجد عروض أو حجوزات مسجلة</td></tr>}
+                {loading && <tr><td colSpan={8} className="py-8 text-center text-gray-500">جاري تحميل عروض الأسعار والحجوزات...</td></tr>}
+                {!loading && filteredQuotes.length === 0 && <tr><td colSpan={8} className="py-8 text-center text-gray-500">لا توجد عروض أو حجوزات مسجلة</td></tr>}
                 {filteredQuotes.map((quote) => (
                   <tr key={quote.id} className="hover:bg-gray-50/70 transition-colors">
                     <td className="py-3.5 px-4 font-mono">
@@ -423,19 +502,30 @@ export default function QuotesPage() {
             <form onSubmit={handleCreateQuote} className="p-6 space-y-4">
               <div>
                 <label className="block text-xs font-semibold text-gray-700 mb-1">
-                  العميل / المقاول *
+                  العميل *
                 </label>
                 <select
                   value={formData.customer_id}
                   onChange={(e) => {
                     const customer = customers.find((item) => item.id === e.target.value);
-                    setFormData({ ...formData, customer_id: e.target.value, customer_name: customer?.name_ar || "" });
+                    const product = products.find((item) => item.id === formData.product_id);
+                    setFormData({
+                      ...formData,
+                      customer_id: e.target.value,
+                      customer_name: customer?.name_ar || "",
+                      unit_price: product ? resolveTierPrice(product, customer?.customer_tier) : formData.unit_price,
+                    });
                   }}
                   className="w-full border border-gray-300 rounded-lg p-2.5 text-sm focus:outline-hidden focus:border-primary bg-white"
                   required
                 >
                   <option value="">اختر عميلًا</option>
-                  {customers.map((customer) => <option key={customer.id} value={customer.id}>{customer.name_ar}</option>)}
+                  {customers.map((customer) => (
+                    <option key={customer.id} value={customer.id}>
+                      {customer.name_ar}
+                      {customer.customer_tier === "VIP" ? " (VIP)" : customer.customer_tier === "WHOLESALE" ? " (جملة)" : ""}
+                    </option>
+                  ))}
                 </select>
               </div>
 
@@ -464,12 +554,13 @@ export default function QuotesPage() {
                     value={formData.product_id}
                     onChange={(e) => {
                       const product = products.find((item) => item.id === e.target.value);
+                      const customer = customers.find((item) => item.id === formData.customer_id);
                       setFormData({
                         ...formData,
                         product_id: e.target.value,
                         product_name: product?.name_ar || "",
                         base_unit_id: product?.base_unit_id || "",
-                        unit_price: product?.current_sale_price || 0,
+                        unit_price: product ? resolveTierPrice(product, customer?.customer_tier) : 0,
                       });
                     }}
                     className="w-full border border-gray-300 rounded-lg p-2.5 text-sm focus:outline-hidden focus:border-primary bg-white"
@@ -507,21 +598,6 @@ export default function QuotesPage() {
                   />
                 </div>
               </div>
-
-              {formData.is_stock_reserved && (
-                <div>
-                  <label className="block text-xs font-semibold text-gray-700 mb-1">المخزن للحجز *</label>
-                  <select
-                    value={formData.warehouse_id}
-                    onChange={(e) => setFormData({ ...formData, warehouse_id: e.target.value })}
-                    className="w-full border border-gray-300 rounded-lg p-2.5 text-sm focus:outline-hidden focus:border-primary bg-white"
-                    required
-                  >
-                    <option value="">اختر المخزن</option>
-                    {warehouses.map((warehouse) => <option key={warehouse.id} value={warehouse.id}>{warehouse.name_ar}</option>)}
-                  </select>
-                </div>
-              )}
 
               {formData.is_stock_reserved && (
                 <div>
@@ -581,8 +657,8 @@ export default function QuotesPage() {
                 >
                   إلغاء
                 </Button>
-                <Button type="submit" className="bg-primary hover:bg-primary-hover text-white">
-                  حفظ وإصدار عرض السعر
+                <Button type="submit" disabled={saving} className="bg-primary hover:bg-primary-hover text-white">
+                  {saving ? "جاري الحفظ..." : "حفظ وإصدار عرض السعر"}
                 </Button>
               </div>
             </form>

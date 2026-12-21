@@ -58,7 +58,7 @@ export function AppShell({ children, title, breadcrumb, breadcrumbs }: AppShellP
       : undefined);
 
   return (
-    <div className="min-h-screen flex bg-background">
+    <div className="min-h-screen flex bg-background w-full max-w-full overflow-x-clip">
       <AccessibilityEnhancer />
       <div className="sr-only" role="alert" aria-live="assertive" aria-atomic="true">
         {actionFeedback?.tone === "error" ? actionFeedback.message : ""}
@@ -91,7 +91,7 @@ export function AppShell({ children, title, breadcrumb, breadcrumbs }: AppShellP
             breadcrumb={displayBreadcrumb}
           />
         </div>
-        <main className="flex-1 p-4 pb-[calc(7.5rem+env(safe-area-inset-bottom))] md:p-8 max-w-[1600px] w-full mx-auto print:p-0">
+        <main className="flex-1 min-w-0 p-3.5 sm:p-4 pb-[calc(6.5rem+env(safe-area-inset-bottom))] md:p-8 max-w-[1600px] w-full mx-auto print:p-0">
           {children}
         </main>
       </div>

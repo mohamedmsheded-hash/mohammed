@@ -72,6 +72,7 @@ export function effectivePermissionMap(
 const routePermissions: Array<{ prefix: string; page: string; actions: string[] }> = [
   { prefix: "/", page: "page_dashboard_view", actions: [] },
   { prefix: "/sales", page: "page_sales_view", actions: ["sales_create", "sales_approve", "sales_edit", "sales_cancel"] },
+  { prefix: "/quotes", page: "page_sales_view", actions: ["sales_create", "sales_approve"] },
   { prefix: "/reservations", page: "page_sales_view", actions: ["sales_create", "qr_scan_reservation"] },
   { prefix: "/delivery", page: "page_delivery_view", actions: ["inventory_dispatch"] },
   { prefix: "/returns", page: "page_returns_view", actions: ["sales_return_approve"] },
@@ -88,6 +89,7 @@ const routePermissions: Array<{ prefix: string; page: string; actions: string[] 
   { prefix: "/users", page: "page_users_view", actions: ["admin_manage_users"] },
   { prefix: "/attendance", page: "page_attendance_view", actions: ["attendance_manage", "attendance_register"] },
   { prefix: "/activity", page: "page_activity_view", actions: ["admin_system_settings"] },
+  { prefix: "/archive", page: "page_activity_view", actions: ["admin_system_settings"] },
   { prefix: "/branches", page: "page_branches_view", actions: ["admin_system_settings"] },
   { prefix: "/settings", page: "page_settings_view", actions: ["admin_system_settings"] },
 ];
