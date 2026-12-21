@@ -124,36 +124,63 @@ export default function ExcelCenterPage() {
   };
 
   const downloadBase64Xlsx = (base64: string, filename: string) => {
+    const binary = window.atob(base64);
+    const bytes = new Uint8Array(binary.length);
+    for (let i = 0; i < binary.length; i += 1) {
+      bytes[i] = binary.charCodeAt(i);
+    }
+    const blob = new Blob([bytes], {
+      type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+    });
+    const url = URL.createObjectURL(blob);
     const link = document.createElement("a");
-    link.href = `data:application/vnd.openxmlformats-officedocument.spreadsheetml.sheet;base64,${base64}`;
+    link.href = url;
     link.download = filename;
+    link.style.display = "none";
+    document.body.appendChild(link);
     link.click();
+    document.body.removeChild(link);
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
   };
 
   const handleDownloadTemplate = async () => {
     try {
+      setBanner(null);
       const base64 = await getProductsTemplateBase64();
       downloadBase64Xlsx(base64, "قالب_استيراد_المنتجات_مخازن.xlsx");
+      setBanner({ type: "success", message: "تم تنزيل قالب دليل الأصناف والأسعار (XLSX) بنجاح." });
     } catch (err: any) {
-      setBanner({ type: "error", message: `فشل تحميل القالب: ${err?.message}` });
+      setBanner({ type: "error", message: `فشل تحميل القالب: ${err?.message || "خطأ غير متوقع"}` });
     }
   };
 
   const handleDownloadOpeningTemplate = async () => {
     try {
+      setBanner(null);
       const base64 = await getOpeningStockTemplateBase64();
       downloadBase64Xlsx(base64, "قالب_الارصدة_الافتتاحية.xlsx");
+      setBanner({ type: "success", message: "تم تنزيل قالب الأرصدة الافتتاحية (XLSX) بنجاح." });
     } catch (err: any) {
-      setBanner({ type: "error", message: `فشل تحميل القالب: ${err?.message}` });
+      setBanner({ type: "error", message: `فشل تحميل القالب: ${err?.message || "خطأ غير متوقع"}` });
     }
   };
 
   const handleDownloadCustomersTemplate = async () => {
     try {
+      setBanner(null);
       const base64 = await getCustomersTemplateBase64();
       downloadBase64Xlsx(base64, "قالب_العملاء.xlsx");
+      setBanner({ type: "success", message: "تم تنزيل قالب العملاء والمديونيات (XLSX) بنجاح." });
     } catch (err: any) {
-      setBanner({ type: "error", message: `فشل تحميل القالب: ${err?.message}` });
+      setBanner({ type: "error", message: `فشل تحميل القالب: ${err?.message || "خطأ غير متوقع"}` });
+    }
+  };
+
+  const handleDownloadSelectedTemplate = () => {
+    if (importType === "OPENING_STOCK") {
+      void handleDownloadOpeningTemplate();
+    } else {
+      void handleDownloadTemplate();
     }
   };
 
@@ -170,7 +197,7 @@ export default function ExcelCenterPage() {
           </p>
         </div>
         <div className="flex items-center gap-2">
-          <Button variant="default" size="default" onClick={handleDownloadTemplate}>
+          <Button variant="default" size="default" onClick={handleDownloadSelectedTemplate}>
             <Download className="w-4 h-4" />
             <span>تنزيل القوالب المعتمدة</span>
           </Button>

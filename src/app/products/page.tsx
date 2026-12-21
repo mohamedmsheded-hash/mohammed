@@ -21,6 +21,8 @@ interface ProductsPageData {
   sizes: any[];
   warehouses: any[];
   priceHistory: any[];
+  sizeBalanceById: Record<string, number>;
+  unallocatedByProductId: Record<string, number>;
 }
 
 const createInitialNewProduct = (defaultCategoryId = "", defaultUnitId = "") => ({
@@ -50,11 +52,11 @@ export default function ProductsPage() {
 
   const { data, loading, refresh, mutate } = useInstantQuery<ProductsPageData>({
     key: `page:products:${organizationId}`,
-    tables: ["products", "product_categories", "units", "brands", "product_sizes", "warehouses", "product_price_history", "product_unit_conversions"],
-    initialData: { products: [], categories: [], units: [], brands: [], sizes: [], warehouses: [], priceHistory: [] },
+    tables: ["products", "product_categories", "units", "brands", "product_sizes", "warehouses", "product_price_history", "product_unit_conversions", "stock_balances", "stock_movements"],
+    initialData: { products: [], categories: [], units: [], brands: [], sizes: [], warehouses: [], priceHistory: [], sizeBalanceById: {}, unallocatedByProductId: {} },
     fetcher: async () => {
       const supabase = createClient();
-      const [{ data: prods }, { data: cats }, { data: u }, { data: brs }, { data: szs }, { data: whs }, { data: hist }] = await Promise.all([
+      const [{ data: prods }, { data: cats }, { data: u }, { data: brs }, { data: szs }, { data: whs }, { data: hist }, { data: balances }, { data: sizeMovs }] = await Promise.all([
         supabase.from("products").select("*, category:product_categories(name_ar), unit:units(code,name_ar), brand:brands(id,name_ar,default_bag_weight_kg)").order("name_ar").limit(500),
         supabase.from("product_categories").select("*").order("name_ar"),
         supabase.from("units").select("*").order("name_ar"),
@@ -62,7 +64,28 @@ export default function ProductsPage() {
         supabase.from("product_sizes").select("*").order("sort_order").order("size_label"),
         supabase.from("warehouses").select("id,name_ar,is_scrap_yard").eq("is_active", true).order("name_ar"),
         supabase.from("product_price_history").select("*, product:products(name_ar)").order("effective_at", { ascending: false }).limit(20),
+        supabase.from("stock_balances").select("warehouse_id,product_id,balance"),
+        supabase.from("stock_movements").select("warehouse_id,product_id,product_size_id,quantity").not("product_size_id", "is", null),
       ]);
+      const activeWhIds = new Set((whs || []).map((w: any) => w.id));
+      const sizeBalanceById: Record<string, number> = {};
+      const sizedByProdWh = new Map<string, number>();
+      (sizeMovs || []).forEach((m: any) => {
+        if (!m.product_size_id || !activeWhIds.has(m.warehouse_id)) return;
+        const q = Number(m.quantity || 0);
+        sizeBalanceById[m.product_size_id] = Number(((sizeBalanceById[m.product_size_id] || 0) + q).toFixed(3));
+        const key = `${m.warehouse_id}::${m.product_id}`;
+        sizedByProdWh.set(key, (sizedByProdWh.get(key) || 0) + q);
+      });
+      const unallocatedByProductId: Record<string, number> = {};
+      (balances || []).forEach((b: any) => {
+        if (!activeWhIds.has(b.warehouse_id)) return;
+        const sized = sizedByProdWh.get(`${b.warehouse_id}::${b.product_id}`) || 0;
+        const diff = Number((Number(b.balance || 0) - sized).toFixed(3));
+        if (diff !== 0) {
+          unallocatedByProductId[b.product_id] = Number(((unallocatedByProductId[b.product_id] || 0) + diff).toFixed(3));
+        }
+      });
       return {
         products: prods || [],
         categories: cats || [],
@@ -71,11 +94,13 @@ export default function ProductsPage() {
         sizes: szs || [],
         warehouses: whs || [],
         priceHistory: hist || [],
+        sizeBalanceById,
+        unallocatedByProductId,
       };
     },
   });
 
-  const { products, categories, units, brands, sizes, warehouses, priceHistory } = data;
+  const { products, categories, units, brands, sizes, warehouses, priceHistory, sizeBalanceById, unallocatedByProductId } = data;
 
   const [priceModalProduct, setPriceModalProduct] = useState<any>(null);
   const [priceType, setPriceType] = useState<"SALE_PRICE" | "WHOLESALE_PRICE" | "VIP_PRICE" | "REPLACEMENT_COST">("SALE_PRICE");
@@ -101,6 +126,7 @@ export default function ProductsPage() {
   const [settingsError, setSettingsError] = useState("");
   const [settingsSuccess, setSettingsSuccess] = useState("");
   const [addProductError, setAddProductError] = useState("");
+  const [addProductFieldErrors, setAddProductFieldErrors] = useState<{ name_ar?: string; current_sale_price?: string }>({});
   const [newProd, setNewProd] = useState(() => createInitialNewProduct());
 
   const defaultUnitForCategory = (categoryId: string) => {
@@ -160,6 +186,7 @@ export default function ProductsPage() {
           {canAddProducts && <Button disabled={!organizationId} onClick={() => {
             const defaultCat = categories?.[0]?.id || "";
             setAddProductError("");
+            setAddProductFieldErrors({});
             setNewProd(createInitialNewProduct(defaultCat, defaultUnitForCategory(defaultCat)));
             setShowAddProduct(true);
           }}>
@@ -257,9 +284,14 @@ export default function ProductsPage() {
                       <div className="mt-1 flex flex-wrap gap-1">
                         {pSizes.map((sz) => (
                           <span key={sz.id} className="rounded bg-blue-50 px-1.5 py-0.5 text-[10px] font-bold text-blue-800 border border-blue-200">
-                            {sz.size_label}: {Number(sz.stock_qty || 0)}
+                            {sz.size_label}: {Number((sizeBalanceById[sz.id] ?? 0).toFixed(3))}
                           </span>
                         ))}
+                        {Number(unallocatedByProductId[p.id] || 0) !== 0 && (
+                          <span className="rounded bg-slate-100 px-1.5 py-0.5 text-[10px] font-bold text-slate-700 border border-slate-200">
+                            بدون مقاس: {Number(unallocatedByProductId[p.id]).toFixed(3)}
+                          </span>
+                        )}
                       </div>
                     )}
                   </td>
@@ -700,7 +732,7 @@ export default function ProductsPage() {
                           {effWeight ? `${effWeight} كجم` : "-"}
                           {s.bag_weight_kg != null ? " (مخصص)" : brandDefaultWeight ? " (من الشركة)" : ""}
                         </td>
-                        <td className="p-2 text-center font-bold">{Number(s.stock_qty || 0)}</td>
+                        <td className="p-2 text-center font-bold">{Number((sizeBalanceById[s.id] ?? 0).toFixed(3))}</td>
                         <td className="p-2 text-center">
                           <div className="flex justify-center gap-1">
                             <Button
@@ -819,10 +851,24 @@ export default function ProductsPage() {
         return (
         <div className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4">
           <form
+            noValidate
             onSubmit={async (e) => {
               e.preventDefault();
               setAddProductError("");
               const draft = { ...newProd };
+              const nextFieldErrors: { name_ar?: string; current_sale_price?: string } = {};
+              if (draft.name_ar.trim().length < 3) {
+                nextFieldErrors.name_ar = "اسم الصنف بالعربية مطلوب (3 أحرف على الأقل).";
+              }
+              if (!Number.isFinite(draft.current_sale_price) || draft.current_sale_price <= 0) {
+                nextFieldErrors.current_sale_price = "سعر البيع القطاعي يجب أن يكون أكبر من الصفر.";
+              }
+              if (Object.keys(nextFieldErrors).length > 0) {
+                setAddProductFieldErrors(nextFieldErrors);
+                setAddProductError("يرجى تصحيح الحقول المطلوبة قبل حفظ الصنف.");
+                return;
+              }
+              setAddProductFieldErrors({});
               if (draft.current_sale_price < 0 || draft.wholesale_price < 0 || draft.vip_price < 0 || draft.replacement_cost < 0) {
                 setAddProductError("الأسعار والتكلفة لا يمكن أن تكون قيماً سالبة.");
                 return;
@@ -860,8 +906,19 @@ export default function ProductsPage() {
             {addProductError && <p role="alert" className="rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 font-bold text-rose-800">{addProductError}</p>}
             <div className="grid grid-cols-2 gap-3">
               <div className="col-span-2">
-                <label className="block font-bold mb-1">اسم الصنف *</label>
-                <input required value={newProd.name_ar} onChange={(e) => setNewProd({ ...newProd, name_ar: e.target.value })} className="w-full h-9 px-3 border rounded-lg" />
+                <label htmlFor="add-product-name" className="block font-bold mb-1">اسم الصنف *</label>
+                <input
+                  id="add-product-name"
+                  required
+                  value={newProd.name_ar}
+                  onChange={(e) => {
+                    setNewProd({ ...newProd, name_ar: e.target.value });
+                    if (addProductFieldErrors.name_ar) setAddProductFieldErrors((prev) => ({ ...prev, name_ar: undefined }));
+                  }}
+                  aria-invalid={!!addProductFieldErrors.name_ar}
+                  className={`w-full h-9 px-3 border rounded-lg ${addProductFieldErrors.name_ar ? "border-rose-500 bg-rose-50/40" : ""}`}
+                />
+                {addProductFieldErrors.name_ar && <p className="mt-1 text-[11px] font-bold text-rose-700">{addProductFieldErrors.name_ar}</p>}
               </div>
               <div>
                 <label className="block font-bold mb-1">الباركود (اختياري)</label>
@@ -903,8 +960,21 @@ export default function ProductsPage() {
                 </div>
               )}
               <div>
-                <label className="block font-bold mb-1">سعر البيع القطاعي</label>
-                <NumericInput required min="0" step="0.01" value={newProd.current_sale_price} onChange={(e) => setNewProd({ ...newProd, current_sale_price: Number(e.target.value) })} className="w-full h-9 px-2 border rounded-lg font-bold" />
+                <label htmlFor="add-product-retail-price" className="block font-bold mb-1">سعر البيع القطاعي *</label>
+                <NumericInput
+                  id="add-product-retail-price"
+                  required
+                  min="0"
+                  step="0.01"
+                  value={newProd.current_sale_price}
+                  onChange={(e) => {
+                    setNewProd({ ...newProd, current_sale_price: Number(e.target.value) });
+                    if (addProductFieldErrors.current_sale_price) setAddProductFieldErrors((prev) => ({ ...prev, current_sale_price: undefined }));
+                  }}
+                  aria-invalid={!!addProductFieldErrors.current_sale_price}
+                  className={`w-full h-9 px-2 border rounded-lg font-bold ${addProductFieldErrors.current_sale_price ? "border-rose-500 bg-rose-50/40" : ""}`}
+                />
+                {addProductFieldErrors.current_sale_price && <p className="mt-1 text-[11px] font-bold text-rose-700">{addProductFieldErrors.current_sale_price}</p>}
               </div>
               <div>
                 <label className="block font-bold mb-1">سعر المقاول / الجملة (اختياري)</label>

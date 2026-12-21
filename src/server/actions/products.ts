@@ -5,6 +5,7 @@ import { getAuthenticatedProfile, hasPermission } from "@/lib/supabase/auth";
 import { revalidatePath } from "next/cache";
 import { getValidationMessage, toArabicActionError, withSafeRevalidation, type ActionResult } from "@/lib/action-result";
 import { generateEntityCode } from "@/server/services/entity-codes";
+import { validateProductGuard, validateSizeGuard } from "@/lib/product-guards";
 
 const UpdatePriceSchema = z.object({
   productId: z.string().uuid("معرف الصنف غير صحيح"),
@@ -27,6 +28,14 @@ export async function updateProductPriceAction(
   }
   try {
     const validated = parsed.data;
+    const priceGuardErr = validateProductGuard({
+      name: "",
+      prices: [validated.newPrice],
+      enforceNoTestInProd: false,
+    });
+    if (priceGuardErr) {
+      return { success: false, message: priceGuardErr };
+    }
     const { supabase, profile } = await getAuthenticatedProfile();
 
     if (!hasPermission(profile, "pricing_edit")) {
@@ -119,7 +128,7 @@ const CreateProductSchema = z.object({
   bars_per_ton: z.number().nullable().optional(),
   default_warehouse_id: z.string().uuid().nullable().optional(),
   is_bulk: z.boolean().default(false),
-  current_sale_price: z.number().min(0, "سعر البيع القطاعي لا يمكن أن يكون سالباً.").default(0),
+  current_sale_price: z.number().positive("سعر البيع القطاعي يجب أن يكون أكبر من الصفر."),
   wholesale_price: z.number().min(0, "سعر الجملة لا يمكن أن يكون سالباً.").default(0),
   super_wholesale_price: z.number().min(0, "سعر نصف الجملة لا يمكن أن يكون سالباً.").default(0),
   vip_price: z.number().min(0, "سعر VIP لا يمكن أن يكون سالباً.").default(0),
@@ -143,6 +152,20 @@ export async function createProductAction(
   }
   try {
     const validated = parsed.data;
+    const guardError = validateProductGuard({
+      name: validated.name_ar,
+      prices: [
+        validated.current_sale_price,
+        validated.wholesale_price,
+        validated.super_wholesale_price,
+        validated.vip_price,
+        validated.replacement_cost,
+      ],
+      enforceNoTestInProd: true,
+    });
+    if (guardError) {
+      return { success: false, message: guardError };
+    }
     const { supabase, profile } = await getAuthenticatedProfile();
 
     if (validated.organization_id !== profile.organization_id) {
@@ -413,6 +436,10 @@ export async function saveProductSizeAction(
   }
   try {
     const validated = parsed.data;
+    const sizeGuardErr = validateSizeGuard(validated.size_label);
+    if (sizeGuardErr) {
+      return { success: false, message: sizeGuardErr };
+    }
     const { supabase, profile } = await getAuthenticatedProfile();
     if (!hasPermission(profile, "pricing_edit") && !hasPermission(profile, "pricing_add_product") && !hasPermission(profile, "admin_system_settings")) {
       return { success: false, message: "ليس لديك صلاحية إدارة مقاسات الأصناف." };
@@ -605,6 +632,15 @@ export async function updateProductSettingsAction(params: {
     const parsed = schema.safeParse(params);
     if (!parsed.success) {
       return { success: false, message: getValidationMessage(parsed.error.issues, "بيانات إعدادات الصنف غير صحيحة.") };
+    }
+    if (parsed.data.name_ar !== undefined) {
+      const nameGuardErr = validateProductGuard({
+        name: parsed.data.name_ar,
+        enforceNoTestInProd: true,
+      });
+      if (nameGuardErr) {
+        return { success: false, message: nameGuardErr };
+      }
     }
     const { supabase, profile } = await getAuthenticatedProfile();
     if (!hasPermission(profile, "pricing_edit") && !hasPermission(profile, "admin_system_settings")) {

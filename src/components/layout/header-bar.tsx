@@ -176,7 +176,9 @@ export function HeaderBar({ onToggleMenu, onToggleSidebar, sidebarHidden, title 
             <b className="text-xs font-bold block text-foreground leading-tight truncate max-w-[120px]">{adminName}</b>
             <div className="flex items-center gap-1 text-[10px] text-muted">
               <Shield className="w-3 h-3 text-brand shrink-0" />
-              <span className="truncate max-w-[100px]">{auditRoleLabel(userAccess?.roleCode || "", userAccess?.roleName)}</span>
+              <span className="truncate max-w-[100px]">
+                {userAccess?.roleCode ? auditRoleLabel(userAccess.roleCode, userAccess.roleName) : "جاري التحقق..."}
+              </span>
             </div>
           </div>
           <button

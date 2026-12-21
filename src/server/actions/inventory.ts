@@ -12,7 +12,7 @@ const StockAdjustmentSchema = z.object({
   product_size_id: z.string().uuid().nullable().optional(),
   adjustment_type: z.enum(["ADD", "SUB"], { errorMap: () => ({ message: "نوع التسوية غير صالح" }) }),
   quantity: z.number({ invalid_type_error: "الكمية غير صالحة" }).positive("الكمية يجب أن تكون أكبر من الصفر"),
-  reason: z.string().trim().max(500, "السبب يجب ألا يتجاوز 500 حرف").optional(),
+  reason: z.string({ required_error: "سبب التسوية الجردية مطلوب." }).trim().min(3, "سبب التسوية الجردية مطلوب (3 أحرف على الأقل).").max(500, "السبب يجب ألا يتجاوز 500 حرف"),
   created_by: z.string().uuid().optional(),
 });
 
@@ -78,7 +78,7 @@ export async function createStockAdjustmentAction(input: StockAdjustmentInput): 
       p_entered_unit_id: product.base_unit_id,
       p_adjustment_type: validated.adjustment_type,
       p_entered_quantity: validated.quantity,
-      p_reason: validated.reason || null,
+      p_reason: validated.reason.trim(),
       p_product_size_id: validated.product_size_id || null,
     });
 

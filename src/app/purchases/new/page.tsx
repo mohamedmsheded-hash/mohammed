@@ -178,7 +178,6 @@ export default function NewGoodsReceiptPage() {
   };
 
   const handleSelectProduct = (product: ProductOption) => {
-    const firstSize = productSizes.find((s) => s.product_id === product.id);
     const initialTons = product.unitCode === "TON" ? 1 : product.unitCode === "BAG" ? kgToTons(product.bagWeightKg || 50) : 0;
     const initialKg = product.unitCode === "TON" ? 1000 : product.unitCode === "KG" ? 1 : product.unitCode === "BAG" ? (product.bagWeightKg || 50) : 0;
     setLines((current) => [
@@ -186,8 +185,8 @@ export default function NewGoodsReceiptPage() {
       {
         key: crypto.randomUUID(),
         productId: product.id,
-        productSizeId: firstSize?.id || "",
-        sizeLabel: firstSize?.size_label || "",
+        productSizeId: "",
+        sizeLabel: "",
         quantity: 1,
         weightTons: initialTons,
         weightKg: initialKg,
@@ -522,7 +521,7 @@ export default function NewGoodsReceiptPage() {
                             }}
                             className="w-full bg-white border border-border rounded-element p-1 text-[11px] font-bold"
                           >
-                            <option value="">اختر المقاس</option>
+                            <option value="">بدون مقاس</option>
                             {lineSizes.map((s) => <option key={s.id} value={s.id}>{s.size_label}</option>)}
                           </select>
                         )}

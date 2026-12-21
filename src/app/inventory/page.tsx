@@ -209,7 +209,7 @@ export default function InventoryPage() {
           productName: prod.name_ar,
           productCode: prod.code,
           sizeId: `${prod.id}::unallocated`,
-          sizeLabel: "رصيد عام (غير موزّع على مقاس)",
+          sizeLabel: "بدون مقاس",
           unitLabel: formatUnitLabel(u?.code || "", u?.name_ar || "وحدة"),
           totalStockQty: Number(unallocatedBreakdown.reduce((s, b) => s + b.qty, 0).toFixed(3)),
           warehouseBreakdown: unallocatedBreakdown,
@@ -585,12 +585,17 @@ export default function InventoryPage() {
 
             <div className="overflow-y-auto p-4">
               <form
+                noValidate
                 className="mb-5 space-y-3 rounded-lg border border-border p-3"
                 onSubmit={async (event) => {
                   event.preventDefault();
-                  setWarehouseBusy(true);
                   setWarehouseError("");
                   setWarehouseSuccess("");
+                  if (warehouseForm.name_ar.trim().length < 2) {
+                    setWarehouseError("اسم المخزن مطلوب (حرفان على الأقل).");
+                    return;
+                  }
+                  setWarehouseBusy(true);
                   try {
                     const res = await saveWarehouseAction({ ...warehouseForm, id: editingWarehouse?.id });
                     if (!res.success) {
@@ -611,8 +616,22 @@ export default function InventoryPage() {
               >
                 <h3 className="font-bold">{editingWarehouse ? "تعديل بيانات المخزن" : "إضافة مخزن جديد"}</h3>
                 <div className="grid gap-3 sm:grid-cols-2">
-                  <label className="text-xs font-bold">اسم المخزن
-                    <input required minLength={2} maxLength={100} value={warehouseForm.name_ar} onChange={(event) => setWarehouseForm({ ...warehouseForm, name_ar: event.target.value })} className="mt-1 h-9 w-full rounded-lg border border-border px-3 font-normal" />
+                  <label className="text-xs font-bold">اسم المخزن *
+                    <input
+                      required
+                      minLength={2}
+                      maxLength={100}
+                      value={warehouseForm.name_ar}
+                      onChange={(event) => {
+                        setWarehouseForm({ ...warehouseForm, name_ar: event.target.value });
+                        if (warehouseError) setWarehouseError("");
+                      }}
+                      aria-invalid={!!warehouseError && warehouseForm.name_ar.trim().length < 2}
+                      className={`mt-1 h-9 w-full rounded-lg border px-3 font-normal ${warehouseError && warehouseForm.name_ar.trim().length < 2 ? "border-rose-500 bg-rose-50/40" : "border-border"}`}
+                    />
+                    {warehouseError && warehouseForm.name_ar.trim().length < 2 && (
+                      <span className="mt-1 block text-[11px] font-bold text-rose-700">{warehouseError}</span>
+                    )}
                   </label>
                 </div>
                 <label className="block text-xs font-bold">العنوان
@@ -797,12 +816,18 @@ export default function InventoryPage() {
         return (
         <div className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4">
           <form
+            noValidate
             onSubmit={async (e) => {
               e.preventDefault();
-              setBusy(true);
               setActionError("");
               setActionSuccess("");
               setAdjustFieldErrors({});
+              if (adjReason.trim().length < 3) {
+                setAdjustFieldErrors({ reason: "سبب التسوية الجردية مطلوب (3 أحرف على الأقل)." });
+                setActionError("يرجى إدخال سبب التسوية الجردية قبل الحفظ.");
+                return;
+              }
+              setBusy(true);
               try {
                 const result = await createStockAdjustmentAction({
                   organization_id: organizationId,
@@ -891,9 +916,21 @@ export default function InventoryPage() {
               </div>
             </div>
             <div>
-              <label htmlFor="adjust-stock-reason" className="block font-bold mb-1">السبب (اختياري)</label>
-              <input id="adjust-stock-reason" value={adjReason} onChange={(e) => setAdjReason(e.target.value)} aria-invalid={!!adjustFieldErrors.reason} aria-describedby={adjustFieldErrors.reason ? "adjust-stock-reason-error" : undefined} className="w-full h-9 px-2 border rounded-lg" />
-              {adjustFieldErrors.reason && <p id="adjust-stock-reason-error" className="mt-1 text-rose-700">{adjustFieldErrors.reason}</p>}
+              <label htmlFor="adjust-stock-reason" className="block font-bold mb-1">السبب *</label>
+              <input
+                id="adjust-stock-reason"
+                required
+                value={adjReason}
+                onChange={(e) => {
+                  setAdjReason(e.target.value);
+                  if (adjustFieldErrors.reason) setAdjustFieldErrors((prev) => ({ ...prev, reason: undefined }));
+                }}
+                aria-invalid={!!adjustFieldErrors.reason}
+                aria-describedby={adjustFieldErrors.reason ? "adjust-stock-reason-error" : undefined}
+                placeholder="مثال: عجز جرد فعلي أو تلف تخزين"
+                className={`w-full h-9 px-2 border rounded-lg ${adjustFieldErrors.reason ? "border-rose-500 bg-rose-50/40" : ""}`}
+              />
+              {adjustFieldErrors.reason && <p id="adjust-stock-reason-error" className="mt-1 text-rose-700 font-bold">{adjustFieldErrors.reason}</p>}
             </div>
             <div className="flex justify-end gap-2 pt-2">
               <Button type="button" variant="outline" onClick={() => setShowAdjust(false)}>إلغاء</Button>

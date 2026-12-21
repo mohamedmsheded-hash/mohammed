@@ -1,5 +1,6 @@
 import * as XLSX from "xlsx";
 import ExcelJS from "exceljs";
+import { validateProductGuard } from "@/lib/product-guards";
 
 export interface DryRunRowError {
   rowNumber: number;
@@ -306,6 +307,21 @@ export class ExcelEngine {
           rawValue: name,
         });
         hasRowError = true;
+      } else {
+        const guardErr = validateProductGuard({
+          name: String(name),
+          prices: [Number.isFinite(price) ? price : null, Number.isFinite(cost) ? cost : null],
+          enforceNoTestInProd: true,
+        });
+        if (guardErr) {
+          errors.push({
+            rowNumber: rowNum,
+            field: "name_ar",
+            error: guardErr,
+            rawValue: name,
+          });
+          hasRowError = true;
+        }
       }
 
       if (!category || String(category).length < 2) {

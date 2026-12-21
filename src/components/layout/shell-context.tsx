@@ -66,7 +66,7 @@ export function ShellProvider({ children }: { children: React.ReactNode }) {
   const [brand, setBrand] = useState<{ name: string; logo: string }>(defaultBrand);
   const [branches, setBranches] = useState<BranchItem[]>([]);
   const [activeBranchId, setActiveBranchId] = useState<string>("");
-  const [adminName, setAdminName] = useState<string>("محمد مصطفى");
+  const [adminName, setAdminName] = useState<string>("");
   const [switchingBranch, setSwitchingBranch] = useState(false);
 
   const [sidebarMode, setSidebarModeState] = useState<SidebarMode>("expanded");
@@ -107,31 +107,36 @@ export function ShellProvider({ children }: { children: React.ReactNode }) {
     window.localStorage.setItem("erp-sidebar-mode", nextMode);
   }, []);
 
+  const redirectToExpiredLogin = useCallback(() => {
+    setUserAccess(null);
+    setOrganizationId("");
+    setAccessLoaded(true);
+    setBrand(defaultBrand);
+    setBranches([]);
+    setActiveBranchId("");
+    setAdminName("");
+    invalidateInstantCache();
+    if (typeof window !== "undefined") {
+      const path = window.location.pathname;
+      if (path !== "/login" && !path.startsWith("/auth")) {
+        window.location.replace("/login?expired=1");
+      }
+    }
+  }, []);
+
   const refreshShell = useCallback(async () => {
     const supabase = createClient();
     const {
       data: { user },
+      error: userError,
     } = await supabase.auth.getUser();
 
-    if (!user) {
-      setUserAccess(null);
-      setOrganizationId("");
-      setAccessLoaded(true);
-      setBrand(defaultBrand);
-      setBranches([]);
-      setActiveBranchId("");
-      setAdminName("محمد مصطفى");
-      invalidateInstantCache();
-      if (typeof window !== "undefined") {
-        const path = window.location.pathname;
-        if (path !== "/login" && !path.startsWith("/auth")) {
-          window.location.replace("/login?expired=1");
-        }
-      }
+    if (userError || !user) {
+      redirectToExpiredLogin();
       return;
     }
 
-    const [{ data: branchRows }, { data: org }] = await Promise.all([
+    const [{ data: branchRows, error: branchesError }, { data: org }] = await Promise.all([
       supabase
         .from("branches")
         .select("id,name_ar,address,is_active")
@@ -140,30 +145,26 @@ export function ShellProvider({ children }: { children: React.ReactNode }) {
       supabase.from("organizations").select("name_ar,settings").maybeSingle(),
     ]);
 
-    let nextAccess: UserAccess | null = null;
-    let nextOrganizationId = "";
-    let profileBranchId = "";
-    let profileFullName = "";
+    const { data: profile, error: profileError } = await supabase
+      .from("profiles")
+      .select("organization_id,role_code,permissions_json,branch_id,full_name")
+      .eq("id", user.id)
+      .maybeSingle();
 
-    if (user) {
-      const { data: profile } = await supabase
-        .from("profiles")
-        .select("organization_id,role_code,permissions_json,branch_id,full_name")
-        .eq("id", user.id)
-        .maybeSingle();
-
-      if (profile) {
-        nextOrganizationId = profile.organization_id;
-        profileFullName = profile.full_name || "";
-        const roleNameResult = await getCurrentRoleName();
-        nextAccess = {
-          roleCode: profile.role_code,
-          roleName: roleNameResult.success ? roleNameResult.roleName : "",
-          permissions: (profile.permissions_json || {}) as Record<string, boolean>,
-        };
-        profileBranchId = profile.branch_id || "";
-      }
+    if (profileError || !profile || !profile.organization_id || branchesError) {
+      redirectToExpiredLogin();
+      return;
     }
+
+    const nextOrganizationId = profile.organization_id;
+    const profileFullName = profile.full_name || "";
+    const roleNameResult = await getCurrentRoleName();
+    const nextAccess: UserAccess = {
+      roleCode: profile.role_code,
+      roleName: roleNameResult.success ? roleNameResult.roleName : "",
+      permissions: (profile.permissions_json || {}) as Record<string, boolean>,
+    };
+    const profileBranchId = profile.branch_id || "";
 
     const orgSettings = (org?.settings || {}) as {
       branding?: { site_name?: string; logo_data_url?: string };
@@ -194,7 +195,7 @@ export function ShellProvider({ children }: { children: React.ReactNode }) {
       activeBranchId: nextActiveBranchId,
       adminName: nextAdminName,
     });
-  }, []);
+  }, [redirectToExpiredLogin]);
 
   useEffect(() => {
     void refreshShell();

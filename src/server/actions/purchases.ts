@@ -130,8 +130,23 @@ export async function createGoodsReceiptAction(
       return { success: false, message: toArabicActionError(rcptErr, "فشل إنشاء رأس إذن الاستلام.") };
     }
 
+    const totalFreight = (validated.expenses || [])
+      .filter((e) => e.expense_type === "FREIGHT")
+      .reduce((sum, e) => sum + Number(e.amount || 0), 0);
+    const totalUnloadingAndWeighing = (validated.expenses || [])
+      .filter((e) => e.expense_type === "UNLOADING_MASHAL" || e.expense_type === "WEIGHING")
+      .reduce((sum, e) => sum + Number(e.amount || 0), 0);
+    const totalBaseQty = validated.lines.reduce(
+      (sum, l) => sum + Number((l.received_qty * (l.conversion_factor || 1)).toFixed(3)),
+      0
+    );
+    const freightPerBaseUnit = totalBaseQty > 0 ? totalFreight / totalBaseQty : 0;
+    const unloadingPerBaseUnit = totalBaseQty > 0 ? totalUnloadingAndWeighing / totalBaseQty : 0;
+
     const linesToInsert = validated.lines.map((line) => {
       const baseQty = Number((line.received_qty * (line.conversion_factor || 1)).toFixed(3));
+      const goodsTotal = line.received_qty * line.purchase_unit_price;
+      const lineLandedTotal = goodsTotal + (freightPerBaseUnit + unloadingPerBaseUnit) * baseQty;
       return {
         goods_receipt_id: receipt.id,
         product_id: line.product_id,
@@ -142,9 +157,9 @@ export async function createGoodsReceiptAction(
         conversion_factor: line.conversion_factor || 1,
         base_unit_qty: baseQty,
         purchase_unit_price: line.purchase_unit_price,
-        allocated_freight_unit: 0,
-        allocated_unloading_unit: 0,
-        total_line_cost: Number((line.received_qty * line.purchase_unit_price).toFixed(2)),
+        allocated_freight_unit: Number(freightPerBaseUnit.toFixed(4)),
+        allocated_unloading_unit: Number(unloadingPerBaseUnit.toFixed(4)),
+        total_line_cost: Number(lineLandedTotal.toFixed(2)),
       };
     });
 
