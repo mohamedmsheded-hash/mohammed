@@ -104,8 +104,15 @@ export default function ReportsAndInventoryAuditPage() {
     setLoading(true);
     setLoadError(null);
     setLoadedDataKey(null);
+    let timeoutId: number | undefined;
     try {
     const supabase = createClient();
+    const timeoutPromise = new Promise<never>((_, reject) => {
+      timeoutId = window.setTimeout(
+        () => reject(new Error("انتهت مهلة تحميل بيانات التقرير (15 ثانية). تحقق من الاتصال واضغط إعادة المحاولة.")),
+        15000
+      );
+    });
     const monthStart = toYmd(new Date(calYear, calMonth, 1));
     const monthEnd = toYmd(new Date(calYear, calMonth + 1, 0));
 
@@ -154,44 +161,26 @@ export default function ReportsAndInventoryAuditPage() {
       }
     };
     const loadSalesReturnRows = async () => {
-      const rows: any[] = [];
-      for (let offset = 0; ; offset += invoicePageSize) {
-        const { data, error } = await supabase
-          .from("sales_returns")
-          .select("id,return_date,total_refund_amount,status,original_invoice:sales_invoices(invoice_date,warehouse_id)")
-          .range(offset, offset + invoicePageSize - 1);
-        if (error) return { data: null, error };
-        rows.push(...(data || []));
-        if ((data || []).length < invoicePageSize) return { data: rows, error: null };
-      }
+      return await supabase
+        .from("sales_returns")
+        .select("id,return_date,total_refund_amount,status,original_invoice:sales_invoices(invoice_date,warehouse_id)")
+        .limit(5000);
     };
 
     const loadSalesReturnLineRows = async () => {
-      const rows: any[] = [];
-      for (let offset = 0; ; offset += invoicePageSize) {
-        const { data, error } = await supabase
-          .from("sales_return_lines")
-          .select("sales_return_id,target_warehouse_id,historical_unit_cost,returned_quantity,product_id,reversal_of_line_id,original_line:sales_invoice_lines(conversion_factor)")
-          .range(offset, offset + invoicePageSize - 1);
-        if (error) return { data: null, error };
-        rows.push(...(data || []));
-        if ((data || []).length < invoicePageSize) return { data: rows, error: null };
-      }
+      return await supabase
+        .from("sales_return_lines")
+        .select("sales_return_id,target_warehouse_id,historical_unit_cost,returned_quantity,product_id,reversal_of_line_id,original_line:sales_invoice_lines(conversion_factor)")
+        .limit(5000);
     };
 
     const loadMovementRows = async () => {
-      const rows: any[] = [];
-      for (let offset = 0; ; offset += invoicePageSize) {
-        const { data, error } = await supabase
-          .from("stock_movements")
-          .select("product_id,warehouse_id,product_size_id,size_label_snap,quantity,weight_kg,source_doc_type,movement_at")
-          .neq("source_doc_type", "LOAD_TEST")
-          .order("movement_at", { ascending: false })
-          .range(offset, offset + invoicePageSize - 1);
-        if (error) return { data: null, error };
-        rows.push(...(data || []));
-        if ((data || []).length < invoicePageSize) return { data: rows, error: null };
-      }
+      return await supabase
+        .from("stock_movements")
+        .select("product_id,warehouse_id,product_size_id,size_label_snap,quantity,weight_kg,source_doc_type,movement_at")
+        .neq("source_doc_type", "LOAD_TEST")
+        .order("movement_at", { ascending: false })
+        .limit(5000);
     };
 
     const needCalendar = activeTab === "CALENDAR";
@@ -226,7 +215,7 @@ export default function ReportsAndInventoryAuditPage() {
       empLedgerResult,
       contractorResult,
       conLedgerResult,
-    ] = await Promise.all([
+    ] = await Promise.race([Promise.all([
       supabase.from("organizations").select("*").single(),
       needAudit
         ? supabase.from("products").select("*, unit:units(name_ar), category:product_categories(name_ar)").eq("is_active", true).order("name_ar")
@@ -290,7 +279,7 @@ export default function ReportsAndInventoryAuditPage() {
       needEmployees
         ? supabase.from("contractor_ledger_entries").select("id,contractor_id,entry_date,entry_type,amount,signed_amount,notes").lte("entry_date", rangeTo).order("entry_date", { ascending: false })
         : okEmpty,
-    ]);
+    ]), timeoutPromise]);
 
     const { data: orgData, error: orgError } = orgResult;
     const { data: prods, error: productsError } = productResult;
@@ -374,6 +363,7 @@ export default function ReportsAndInventoryAuditPage() {
         setLoadError(error instanceof Error ? error.message : "تعذر تحميل بيانات التقرير.");
       }
     } finally {
+      if (timeoutId !== undefined) window.clearTimeout(timeoutId);
       if (requestId === loadSequence.current) setLoading(false);
     }
   }, [activeTab, calYear, calMonth, customStart, customEnd, periodType, reportDataKey, selectedMonth]);
@@ -1448,7 +1438,12 @@ export default function ReportsAndInventoryAuditPage() {
         </div>
 
         {loading && <p role="status" aria-live="polite" className="text-sm font-bold text-[#374151]">جار تحميل بيانات التقرير. ستتاح الطباعة والتنزيل بعد اكتمال التحميل.</p>}
-        {loadError && <p role="alert" className="border border-rose-700 bg-rose-50 p-3 text-sm font-bold text-rose-900">تعذر تحميل بيانات التقرير: {loadError} لا يمكن الطباعة أو التنزيل حتى تنجح إعادة المحاولة.</p>}
+        {loadError && (
+          <div role="alert" className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-rose-700 bg-rose-50 p-3 text-sm font-bold text-rose-900">
+            <span>تعذر تحميل بيانات التقرير: {loadError} لا يمكن الطباعة أو التنزيل حتى تنجح إعادة المحاولة.</span>
+            <Button size="sm" variant="outline" onClick={() => void loadAllData()}>إعادة المحاولة</Button>
+          </div>
+        )}
         {reportActionError && <p role="alert" className="text-sm font-bold text-rose-900">{reportActionError}</p>}
 
         <div className="flex w-full flex-wrap gap-1.5 rounded-lg border border-border bg-surface p-1.5 print:hidden" role="group" aria-label="اختيار التقرير">

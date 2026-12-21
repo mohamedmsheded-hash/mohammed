@@ -74,6 +74,7 @@ export default function InventoryPage() {
   const [searchQuery, setSearchQuery] = useState("");
   const [visibleStockCount, setVisibleStockCount] = useState(12);
   const [loading, setLoading] = useState(true);
+  const [noAssignedWarehouse, setNoAssignedWarehouse] = useState(false);
 
   const [showTransfer, setShowTransfer] = useState(false);
   const [trSourceWh, setTrSourceWh] = useState("");
@@ -108,7 +109,7 @@ export default function InventoryPage() {
     const supabase = createClient();
 
     const { data: { user } } = await supabase.auth.getUser();
-    const [{ data: allWhs }, { data: prods }, { data: units }, { data: balances }, { data: resData }, { data: szs }, { data: sizeMovs }, { data: whAccessRows }, { data: profileRow }] =
+    const [{ data: allWhs }, { data: prods }, { data: units }, { data: balances }, { data: resData }, { data: szs }, { data: sizeMovs }, { data: whAccessRows, error: whAccessError }, { data: profileRow }] =
       await Promise.all([
         supabase.from("warehouses").select("*").order("name_ar"),
         supabase.from("products").select("*").eq("is_active", true).order("name_ar"),
@@ -122,7 +123,7 @@ export default function InventoryPage() {
         supabase.from("stock_movements").select("warehouse_id,product_id,product_size_id,quantity").not("product_size_id", "is", null),
         user
           ? supabase.from("user_warehouse_access").select("warehouse_id").eq("user_id", user.id)
-          : Promise.resolve({ data: [] as any[] }),
+          : Promise.resolve({ data: [] as any[], error: null }),
         user
           ? supabase.from("profiles").select("role_code").eq("id", user.id).maybeSingle()
           : Promise.resolve({ data: null as any }),
@@ -131,9 +132,16 @@ export default function InventoryPage() {
     const roleUpper = String(profileRow?.role_code || userAccess?.roleCode || "").toUpperCase();
     const isGlobalRole = roleUpper === "ADMIN" || roleUpper === "GENERAL_MANAGER";
     const assignedWhIds = new Set((whAccessRows || []).map((r: any) => r.warehouse_id));
+    // stock_balances RLS already restricts rows to warehouses the user can VIEW via user_can_access_warehouse()
+    const balanceWhIds = new Set((balances || []).map((b: any) => b.warehouse_id).filter(Boolean));
+    const effectiveWhIds = assignedWhIds.size > 0
+      ? assignedWhIds
+      : (whAccessError || balanceWhIds.size > 0 ? balanceWhIds : assignedWhIds);
+
     const accessScopedAllWhs = !isGlobalRole
-      ? (allWhs || []).filter((w: any) => assignedWhIds.has(w.id))
+      ? (allWhs || []).filter((w: any) => effectiveWhIds.has(w.id))
       : (allWhs || []);
+    setNoAssignedWarehouse(!isGlobalRole && accessScopedAllWhs.length === 0);
 
     const branchScopedAllWhs = activeBranchId && accessScopedAllWhs.some((w: any) => Boolean(w.branch_id))
       ? accessScopedAllWhs.filter((w: any) => w.branch_id === activeBranchId)
@@ -283,7 +291,7 @@ export default function InventoryPage() {
   useEffect(() => {
     setSelectedWh("ALL");
     void loadInventory();
-  }, [activeBranchId]);
+  }, [activeBranchId, userAccess?.roleCode]);
 
   const whFilteredRows = rows.filter((r) => selectedWh === "ALL" || r.warehouseId === selectedWh);
   const filtered = whFilteredRows.filter((r) => {
@@ -329,6 +337,11 @@ export default function InventoryPage() {
       <div className="space-y-6">
         {actionError && <div role="alert" className="rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs font-bold text-rose-800">{actionError}</div>}
         {actionSuccess && <div role="status" aria-live="polite" className="rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs font-bold text-emerald-800">{actionSuccess}</div>}
+        {!loading && noAssignedWarehouse && (
+          <div role="alert" className="rounded-lg border border-amber-300 bg-amber-50 px-4 py-3 text-sm font-bold text-amber-900">
+            لا يوجد مخزن مخصص لحسابك حالياً. يرجى التواصل مع مالك النظام لإسناد مخزن لك.
+          </div>
+        )}
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
           <div className="min-w-0">
             <h1 className="flex items-start gap-2 text-lg font-extrabold leading-snug md:text-2xl">

@@ -189,8 +189,12 @@ export default function SettingsPage() {
         ranAt: new Date().toLocaleString("ar-EG"),
         ...result,
       }, ...runs]);
+      setSettingsFeedback({ type: "ok", text: "تمت إعادة احتساب أرصدة المخزون بنجاح." });
+      alert("تمت إعادة احتساب أرصدة المخزون بنجاح.");
     } catch (err: any) {
-      alert(err.message);
+      const msg = err?.message || "تعذر إعادة احتساب أرصدة المخزون.";
+      setSettingsFeedback({ type: "err", text: msg });
+      alert(msg);
     } finally {
       setRecomputing(false);
     }
@@ -213,14 +217,19 @@ export default function SettingsPage() {
         sort_order: methodForm.sort_order,
       });
       if (!res.success) {
+        setSettingsFeedback({ type: "err", text: res.message });
         alert(res.message);
         return;
       }
       setShowMethodModal(false);
       setEditingMethodId(null);
+      setSettingsFeedback({ type: "ok", text: "تم حفظ طريقة الدفع بنجاح." });
+      alert("تم حفظ طريقة الدفع بنجاح.");
       await loadAll();
     } catch (err: any) {
-      alert(err.message);
+      const msg = err?.message || "تعذر حفظ طريقة الدفع.";
+      setSettingsFeedback({ type: "err", text: msg });
+      alert(msg);
     } finally {
       setSaving(false);
     }
@@ -242,8 +251,12 @@ export default function SettingsPage() {
       a.click();
       document.body.removeChild(a);
       URL.revokeObjectURL(url);
+      setSettingsFeedback({ type: "ok", text: "تم تنزيل النسخة الاحتياطية بنجاح." });
+      alert("تم تنزيل النسخة الاحتياطية بنجاح.");
     } catch (err: any) {
-      alert(err.message);
+      const msg = err?.message || "تعذر تحميل النسخة الاحتياطية.";
+      setSettingsFeedback({ type: "err", text: msg });
+      alert(msg);
     } finally {
       setSaving(false);
     }
@@ -311,6 +324,23 @@ export default function SettingsPage() {
             من هنا تقدر تضيف طرق دفع، وتظبط إعدادات المخزون، وتحمل نسخة احتياطية.
           </p>
         </div>
+
+        {settingsFeedback && (
+          <div
+            role={settingsFeedback.type === "err" ? "alert" : "status"}
+            aria-live="assertive"
+            className={`rounded-lg border px-4 py-3 text-xs font-bold flex items-center justify-between gap-2 ${
+              settingsFeedback.type === "ok"
+                ? "border-emerald-200 bg-emerald-50 text-emerald-800"
+                : "border-rose-200 bg-rose-50 text-rose-800"
+            }`}
+          >
+            <span>{settingsFeedback.text}</span>
+            <button type="button" onClick={() => setSettingsFeedback(null)} aria-label="إغلاق الرسالة">
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+        )}
 
         {/* Tabs */}
         <div className="flex flex-wrap gap-2 bg-surface p-1.5 rounded-xl border w-fit">
@@ -542,7 +572,10 @@ export default function SettingsPage() {
             </div>
 
             <div className="flex justify-end">
-              <Button type="submit" disabled={saving}>
+              <Button
+                type="submit"
+                disabled={saving}
+              >
                 <Save className="w-4 h-4" />
                 <span>{saving ? "جاري الحفظ..." : "حفظ الإعدادات"}</span>
               </Button>
