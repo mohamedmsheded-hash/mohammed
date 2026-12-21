@@ -61,7 +61,7 @@ export default function InvoiceDetailPrintPage() {
 
     try {
       const timeout = new Promise<never>((_, reject) =>
-        timeoutId = window.setTimeout(() => reject(new Error("انتهت مهلة تحميل بيانات الفاتورة. تحقق من الاتصال واضغط إعادة المحاولة.")), 12000)
+        timeoutId = window.setTimeout(() => reject(new Error("انتهت مهلة تحميل بيانات الفاتورة. تحقق من الاتصال واضغط إعادة المحاولة.")), 25000)
       );
       const queries = Promise.all([
         supabase
@@ -71,14 +71,14 @@ export default function InvoiceDetailPrintPage() {
           .single(),
         supabase
           .from("sales_invoice_lines")
-          .select("*, unit:units(code,name_ar)")
+          .select("id,product_name_snap,size_label_snap,entered_quantity,unit_name_snap,unit_price_snap,total_line_amount,vat_amount,vat_rate_snap,bars_count,weight_kg,line_notes,scrap_reason,is_superseded, unit:units(code,name_ar)")
           .eq("sales_invoice_id", invoiceId)
           .order("id"),
-        supabase.from("organizations").select("*").single(),
-        supabase.from("receipts").select("*").eq("sales_invoice_id", invoiceId).order("created_at", { ascending: false }),
-        supabase.from("sales_returns").select("id,return_number,return_date,total_refund_amount,refund_method,status,void_reason,voided_at,lines:sales_return_lines(original_line_id,returned_quantity,total_refund,reversal_of_line_id)").eq("original_invoice_id", invoiceId).order("return_date", { ascending: false }),
+        supabase.from("organizations").select("id,name_ar,tax_number,commercial_reg,settings").single(),
+        supabase.from("receipts").select("id,receipt_number,amount,payment_method,verification_status,created_at").eq("sales_invoice_id", invoiceId).order("created_at", { ascending: false }),
+        supabase.from("sales_returns").select("id,return_number,return_date,total_refund_amount,debt_reduction_amount,credit_added_amount,refund_method,status,void_reason,voided_at,lines:sales_return_lines(original_line_id,returned_quantity,total_refund,reversal_of_line_id)").eq("original_invoice_id", invoiceId).order("return_date", { ascending: false }),
         supabase.from("cashboxes").select("id,name_ar,type").eq("is_active", true),
-        supabase.from("payment_methods").select("*").eq("is_active", true).order("sort_order"),
+        supabase.from("payment_methods").select("id,code,name_ar,cashbox_id,requires_verification,sort_order").eq("is_active", true).order("sort_order"),
       ]);
 
       const results = await Promise.race([queries, timeout]);
@@ -157,9 +157,31 @@ export default function InvoiceDetailPrintPage() {
         return;
       }
 
+      const nextPaid = Number((Number(invoice.paid_amount || 0) + Number(payAmount)).toFixed(2));
+      const nextRem = Math.max(0, Number((Number(invoice.total_amount || 0) - nextPaid).toFixed(2)));
+      const msg = recRes.verificationStatus === "PENDING_REVIEW"
+        ? `تم تسجيل إيصال الدفع ${recRes.receiptNumber} بقيمة ${formatCurrency(payAmount)} وهو قيد المراجعة.`
+        : `تم إصدار إيصال الاستلام ${recRes.receiptNumber} بقيمة ${formatCurrency(payAmount)}. المدفوع الآن: ${formatCurrency(nextPaid)} — المتبقي: ${formatCurrency(nextRem)}.`;
+
+      if (recRes.verificationStatus !== "PENDING_REVIEW") {
+        setInvoice((prev: any) => prev ? { ...prev, paid_amount: nextPaid, remaining_balance: nextRem } : prev);
+        setPayAmount(nextRem);
+      }
+      setReceipts((prev) => [{
+        id: recRes.voucherId,
+        receipt_number: recRes.receiptNumber,
+        amount: payAmount,
+        payment_method: method?.code || "CASH",
+        verification_status: recRes.verificationStatus,
+        created_at: new Date().toISOString(),
+      }, ...prev]);
+
       setShowPayModal(false);
-      await loadInvoice();
-      setActionSuccess("تم إصدار إيصال الاستلام بنجاح.");
+      setPayNote("");
+      setProofFile(null);
+      setActionSuccess(msg);
+      alert(msg);
+      void loadInvoice(true);
     } catch (err: any) {
       setActionError(err instanceof Error ? err.message : "تعذر إصدار إيصال الاستلام.");
     } finally {
@@ -226,6 +248,8 @@ export default function InvoiceDetailPrintPage() {
   });
 
   const totalReturnedAmount = activeReturns.reduce((sum: number, sr: any) => sum + Number(sr.total_refund_amount || 0), 0);
+  const totalDebtReducedByReturns = activeReturns.reduce((sum: number, sr: any) => sum + Number(sr.debt_reduction_amount || 0), 0);
+  const totalCreditAddedByReturns = activeReturns.reduce((sum: number, sr: any) => sum + Number(sr.credit_added_amount || 0), 0);
   const creditReturnedAmount = activeReturns
     .filter((sr: any) => sr.refund_method === "CREDIT")
     .reduce((sum: number, sr: any) => sum + Number(sr.total_refund_amount || 0), 0);
@@ -237,8 +261,15 @@ export default function InvoiceDetailPrintPage() {
     ? 0
     : Math.max(
         0,
-        Number((Number(invoice.total_amount || 0) - Number(invoice.paid_amount || 0) - creditReturnedAmount).toFixed(2))
+        Number((Number(invoice.total_amount || 0) - Number(invoice.paid_amount || 0) - totalDebtReducedByReturns).toFixed(2))
       );
+  const returnSettlementLabel = (() => {
+    if (cashReturnedAmount > 0 && creditReturnedAmount > 0) return "رد نقدي + تسوية عميل";
+    if (cashReturnedAmount > 0) return "رد نقدي من الخزينة";
+    if (totalCreditAddedByReturns > 0 && totalDebtReducedByReturns === 0) return "إضافة رصيد دائن للعميل";
+    if (totalCreditAddedByReturns > 0 && totalDebtReducedByReturns > 0) return "خصم من المديونية + رصيد دائن";
+    return "خصم من المديونية";
+  })();
 
   const subAccountDisplayName = invoice.sub_customer_name_snap || invoice.sub_customer?.name_ar || "";
   const parentDisplayName = invoice.customer_name_snap || invoice.customer?.name_ar || "عميل نقدي عام";
@@ -612,9 +643,15 @@ export default function InvoiceDetailPrintPage() {
               {totalReturnedAmount > 0 && (
                 <>
                   <div className="flex justify-between text-rose-700 font-bold">
-                    <span>إجمالي المرتجعات ({creditReturnedAmount > 0 && cashReturnedAmount > 0 ? "آجل + نقدي" : creditReturnedAmount > 0 ? "خصم من المديونية" : "رد نقدي"}):</span>
+                    <span>إجمالي المرتجعات ({returnSettlementLabel}):</span>
                     <span>-{formatCurrency(totalReturnedAmount)}</span>
                   </div>
+                  {totalCreditAddedByReturns > 0 && (
+                    <div className="flex justify-between text-emerald-700 font-bold text-[11px]">
+                      <span>تحويل لرصيد دائن للعميل:</span>
+                      <span>{formatCurrency(totalCreditAddedByReturns)}</span>
+                    </div>
+                  )}
                   <div className="flex justify-between text-base font-black text-brand border-t border-gray-300 pt-2">
                     <span>الصافي النهائي بعد المرتجع:</span>
                     <span>{formatCurrency(netTotalAfterReturns)}</span>

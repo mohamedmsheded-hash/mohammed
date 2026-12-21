@@ -97,6 +97,15 @@ export default function DeliveryPage() {
   });
   const [targetMessage, setTargetMessage] = useState<{ type: "ok" | "err"; text: string } | null>(null);
   const [invoices, setInvoices] = useState<InvoiceOption[]>([]);
+  const [assignedInvoices, setAssignedInvoices] = useState<Array<{
+    id: string;
+    invoice_number: string;
+    invoice_date: string;
+    customer_name_snap: string;
+    delivered_by_name_snap: string;
+    total_tons: number;
+    lines: Array<{ id: string; product_name_snap: string; entered_quantity: number; entered_unit_id: string }>;
+  }>>([]);
   const [vehicles, setVehicles] = useState<VehicleOption[]>([]);
   const [drivers, setDrivers] = useState<DriverOption[]>([]);
   const [deliveryLines, setDeliveryLines] = useState<Array<{ sales_invoice_line_id: string; quantity_to_deliver: number }>>([]);
@@ -152,6 +161,23 @@ export default function DeliveryPage() {
       notes: d.notes,
     })));
     const approvedInvoices = (invoiceResult.data || []).filter((invoice: any) => invoice.status === "APPROVED");
+    const deliveredInvoiceNumbers = new Set((deliveryResult.data || []).map((d: any) => d.invoice?.invoice_number).filter(Boolean));
+    setAssignedInvoices(
+      approvedInvoices
+        .filter((inv: any) => (inv.delivered_by_id || inv.delivered_by_name_snap) && !deliveredInvoiceNumbers.has(inv.invoice_number))
+        .map((inv: any) => ({
+          id: inv.id,
+          invoice_number: inv.invoice_number,
+          invoice_date: inv.invoice_date,
+          customer_name_snap: inv.customer_name_snap || "عميل",
+          delivered_by_name_snap: inv.delivered_by_name_snap || "مندوب توصيل",
+          total_tons: Number(((inv.lines || []).reduce((sum: number, l: any) => {
+            const wtKg = Number(l.weight_kg || 0);
+            return sum + (wtKg > 0 ? wtKg / 1000 : Number(l.base_quantity || l.entered_quantity || 0));
+          }, 0)).toFixed(3)),
+          lines: (inv.lines || []).map((line: any) => ({ ...line, entered_quantity: Number(line.entered_quantity || 0) })),
+        }))
+    );
     setInvoices(approvedInvoices.map((invoice: any) => ({
       id: invoice.id,
       invoice_number: invoice.invoice_number,
@@ -602,8 +628,63 @@ export default function DeliveryPage() {
             <div className="bg-white rounded-xl border border-gray-200 p-12 text-center text-gray-500">
               <Truck className="w-12 h-12 text-gray-300 mx-auto mb-3" />
               <p className="text-base font-semibold">لا توجد أوامر توصيل مطابقة للبحث</p>
-              <p className="text-xs text-gray-400 mt-1">لا توجد أوامر توصيل فعلية</p>
+              <p className="text-xs text-gray-400 mt-1">
+                {assignedInvoices.length > 0
+                  ? `توجد ${assignedInvoices.length} فاتورة معتمدة مسندة لمندوب توصيل بدون أمر توصيل منفصل (ظاهرة أدناه).`
+                  : "لا توجد أوامر توصيل فعلية"}
+              </p>
             </div>
+          )}
+
+          {assignedInvoices.length > 0 && (
+            <section className="bg-white rounded-xl border border-amber-200 p-5 shadow-xs space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-amber-100 pb-2">
+                <div>
+                  <h2 className="text-sm font-extrabold text-gray-900">فواتير معتمدة مسندة لمندوب توصيل (بدون أمر توصيل منفصل)</h2>
+                  <p className="text-[11px] text-gray-500">هذه الفواتير مسجّل عليها اسم المندوب في الفاتورة ويمكن إنشاء أمر شحن وتتبّع لها مباشرة</p>
+                </div>
+                <span className="rounded-full bg-amber-50 border border-amber-200 px-2.5 py-0.5 text-xs font-bold text-amber-800">{assignedInvoices.length} فاتورة</span>
+              </div>
+              <div className="overflow-x-auto">
+                <table className="w-full text-right text-xs">
+                  <thead className="bg-gray-50 text-gray-600 border-b">
+                    <tr>
+                      <th className="p-2.5">رقم الفاتورة</th>
+                      <th className="p-2.5">التاريخ</th>
+                      <th className="p-2.5">العميل</th>
+                      <th className="p-2.5">مندوب التوصيل</th>
+                      <th className="p-2.5 text-center">الحمولة التقديرية</th>
+                      <th className="p-2.5 text-center">إجراء</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y">
+                    {assignedInvoices.map((inv) => (
+                      <tr key={inv.id} className="hover:bg-gray-50">
+                        <td className="p-2.5 font-mono font-bold">{inv.invoice_number}</td>
+                        <td className="p-2.5">{formatDate(inv.invoice_date)}</td>
+                        <td className="p-2.5 font-bold">{inv.customer_name_snap}</td>
+                        <td className="p-2.5">{inv.delivered_by_name_snap}</td>
+                        <td className="p-2.5 text-center font-mono">{formatNumber(inv.total_tons, 2)} طن</td>
+                        <td className="p-2.5 text-center">
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            onClick={() => {
+                              setFormData((f) => ({ ...f, invoice_id: inv.id }));
+                              setDeliveryLines(inv.lines.map((l) => ({ sales_invoice_line_id: l.id, quantity_to_deliver: l.entered_quantity })));
+                              setNewOrderError("");
+                              setIsNewModalOpen(true);
+                            }}
+                          >
+                            إنشاء أمر توصيل
+                          </Button>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </section>
           )}
         </div>
           </>

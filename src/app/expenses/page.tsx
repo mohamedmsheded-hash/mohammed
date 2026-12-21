@@ -65,6 +65,8 @@ export default function ExpensesPage() {
   const [saving, setSaving] = useState(false);
   const [searchTerm, setSearchTerm] = useState("");
   const [categoryFilter, setCategoryFilter] = useState("ALL");
+  const [periodFilter, setPeriodFilter] = useState<"THIS_MONTH" | "THIS_YEAR" | "ALL" | "MONTH">("THIS_MONTH");
+  const [selectedMonth, setSelectedMonth] = useState(() => new Date().toISOString().slice(0, 7));
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [attachmentFile, setAttachmentFile] = useState<File | null>(null);
   const [detailExpense, setDetailExpense] = useState<ExpenseRow | null>(null);
@@ -128,7 +130,26 @@ export default function ExpensesPage() {
 
   const { expenses, cashboxes, branchId } = data;
 
-  const filteredExpenses = expenses.filter((e) => {
+  const currentYm = new Date().toISOString().slice(0, 7);
+  const currentYear = currentYm.slice(0, 4);
+  const matchesPeriod = (dateStr: string) => {
+    if (periodFilter === "ALL") return true;
+    if (periodFilter === "THIS_MONTH") return String(dateStr || "").startsWith(currentYm);
+    if (periodFilter === "THIS_YEAR") return String(dateStr || "").startsWith(currentYear);
+    if (periodFilter === "MONTH") return String(dateStr || "").startsWith(selectedMonth);
+    return true;
+  };
+  const periodLabel =
+    periodFilter === "ALL"
+      ? "كل الفترات"
+      : periodFilter === "THIS_MONTH"
+      ? `شهر ${currentYm}`
+      : periodFilter === "THIS_YEAR"
+      ? `عام ${currentYear}`
+      : `شهر ${selectedMonth}`;
+
+  const periodExpenses = expenses.filter((e) => matchesPeriod(e.expense_date));
+  const filteredExpenses = periodExpenses.filter((e) => {
     const matchesSearch =
       e.expense_number.toLowerCase().includes(searchTerm.toLowerCase()) ||
       e.paid_to.includes(searchTerm) ||
@@ -137,7 +158,7 @@ export default function ExpensesPage() {
     return matchesSearch && matchesCat;
   });
 
-  const activeExpenses = expenses.filter((e) => e.status !== "CANCELLED");
+  const activeExpenses = periodExpenses.filter((e) => e.status !== "CANCELLED");
   const totalExpenses = activeExpenses.reduce((sum, e) => sum + e.amount, 0);
   const maintenanceTotal = activeExpenses.filter((e) => e.category === "MAINTENANCE").reduce((sum, e) => sum + e.amount, 0);
   const utilitiesTotal = activeExpenses.filter((e) => e.category === "UTILITIES").reduce((sum, e) => sum + e.amount, 0);
@@ -308,9 +329,9 @@ export default function ExpensesPage() {
         {/* KPIs */}
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
           <StatCard
-            title="إجمالي المصروفات التشغيلية"
+            title={`إجمالي المصروفات التشغيلية (${periodLabel})`}
             value={formatCurrency(totalExpenses)}
-            subtitle="حسب السندات النشطة المسجلة"
+            subtitle={`${activeExpenses.length} سند نشط خلال ${periodLabel}`}
             icon={CreditCard}
             color="primary"
           />
@@ -371,7 +392,27 @@ export default function ExpensesPage() {
             />
           </div>
 
-          <div className="flex items-center gap-2 w-full md:w-auto">
+          <div className="flex flex-wrap items-center gap-2 w-full md:w-auto">
+            <select
+              aria-label="تصفية المصروفات حسب الفترة"
+              value={periodFilter}
+              onChange={(e) => setPeriodFilter(e.target.value as any)}
+              className="border border-gray-300 rounded-lg px-3 py-2 text-sm focus:outline-hidden focus:border-primary bg-white font-bold"
+            >
+              <option value="THIS_MONTH">الشهر الحالي ({currentYm})</option>
+              <option value="THIS_YEAR">العام الحالي ({currentYear})</option>
+              <option value="MONTH">شهر محدد</option>
+              <option value="ALL">كل الفترات (جميع السنوات)</option>
+            </select>
+            {periodFilter === "MONTH" && (
+              <input
+                type="month"
+                dir="ltr"
+                value={selectedMonth}
+                onChange={(e) => e.target.value && setSelectedMonth(e.target.value)}
+                className="border border-gray-300 rounded-lg px-2.5 py-2 text-sm font-mono font-bold bg-white"
+              />
+            )}
             <Filter className="w-4 h-4 text-gray-400" />
             <select
               value={categoryFilter}

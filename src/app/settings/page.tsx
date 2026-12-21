@@ -147,12 +147,17 @@ export default function SettingsPage() {
       });
       if (res && !res.success) {
         setSettingsFeedback({ type: "err", text: res.message });
+        alert(res.message);
         return;
       }
       window.dispatchEvent(new CustomEvent("system-admin-name-updated", { detail: settings.system_admin_name.trim() }));
-      setSettingsFeedback({ type: "ok", text: "تم حفظ إعدادات الشركة والسياسات بنجاح!" });
+      const okMsg = "تم حفظ إعدادات الشركة والسياسات بنجاح!";
+      setSettingsFeedback({ type: "ok", text: okMsg });
+      alert(okMsg);
     } catch (err: any) {
-      setSettingsFeedback({ type: "err", text: err?.message || "تعذر حفظ إعدادات الشركة." });
+      const errMsg = err?.message || "تعذر حفظ إعدادات الشركة.";
+      setSettingsFeedback({ type: "err", text: errMsg });
+      alert(errMsg);
     } finally {
       setSaving(false);
     }

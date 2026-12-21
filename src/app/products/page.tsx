@@ -123,6 +123,7 @@ export default function ProductsPage() {
   const [priceModalError, setPriceModalError] = useState("");
   const [priceModalBusy, setPriceModalBusy] = useState(false);
   const [priceReason, setPriceReason] = useState("تحديث أسعار السوق اليومي");
+  const [historyModalProduct, setHistoryModalProduct] = useState<any>(null);
   const [pageBanner, setPageBanner] = useState<{ type: "success" | "error"; message: string } | null>(null);
 
   const [showAddProduct, setShowAddProduct] = useState(false);
@@ -297,6 +298,7 @@ export default function ProductsPage() {
                 </div>
                 <div className="flex shrink-0 items-center gap-1">
                   {canEditPrices && <Button size="sm" variant="soft" className="h-8 w-8 px-0" title={`تحديث سعر ${p.name_ar}`} aria-label={`تحديث سعر ${p.name_ar}`} onClick={() => { setPriceModalProduct(p); setPriceType("SALE_PRICE"); setNewPriceVal(Number(p.current_sale_price)); setPriceExpectedOld(Number(p.current_sale_price)); setPriceExpectedUpdatedAt(p.updated_at); setPriceModalError(""); }}><Edit3 className="h-4 w-4" /></Button>}
+                  <Button size="sm" variant="outline" className="h-8 w-8 px-0" title={`سجل أسعار ${p.name_ar}`} aria-label={`سجل أسعار ${p.name_ar}`} onClick={() => setHistoryModalProduct(p)}><History className="h-4 w-4" /></Button>
                   {canEditPrices && <Button size="sm" variant="outline" className="h-8 w-8 px-0" title={`ضريبة ${p.name_ar}`} aria-label={`ضريبة ${p.name_ar}`} onClick={() => { setTaxModalProduct(p); setTaxForm({ vat_exempt: Boolean(p.vat_exempt), vat_rate_override: p.vat_rate_override == null ? "" : String(p.vat_rate_override) }); }}><Percent className="h-4 w-4" /></Button>}
                   {canDeactivateProducts && p.is_active !== false && <Button size="sm" variant="destructive" className="h-8 w-8 px-0" title={`إيقاف ${p.name_ar}`} aria-label={`إيقاف ${p.name_ar}`} onClick={async () => { if (!confirm(`إيقاف الصنف ${p.name_ar}؟ ستبقى الفواتير والحركات السابقة محفوظة.`)) return; try { const result = await deactivateProductAction(p.id); await refresh(true); alert(result.message || "تم إيقاف الصنف بنجاح مع الاحتفاظ بسجله التاريخي."); } catch (error) { alert(error instanceof Error ? error.message : "تعذر إيقاف الصنف."); } }}><PowerOff className="h-4 w-4" /></Button>}
                   {canDeactivateProducts && p.is_active === false && <Button size="sm" variant="soft" className="h-8 w-8 px-0 text-emerald-700" title={`تفعيل ${p.name_ar}`} aria-label={`تفعيل ${p.name_ar}`} onClick={async () => { if (!confirm(`تفعيل الصنف ${p.name_ar}؟`)) return; try { const result = await reactivateProductAction(p.id); await refresh(true); alert(result.message || "تم تفعيل الصنف بنجاح."); } catch (error) { alert(error instanceof Error ? error.message : "تعذر تفعيل الصنف."); } }}><RotateCcw className="h-4 w-4" /></Button>}
@@ -398,6 +400,16 @@ export default function ProductsPage() {
                     >
                       <Edit3 className="w-3.5 h-3.5" aria-hidden="true" />
                     </Button>}
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      className="h-6 w-6 min-w-6 shrink-0 rounded-none px-0 py-0"
+                      title={`سجل أسعار ${p.name_ar}`}
+                      aria-label={`سجل أسعار ${p.name_ar}`}
+                      onClick={() => setHistoryModalProduct(p)}
+                    >
+                      <History className="w-3.5 h-3.5" aria-hidden="true" />
+                    </Button>
                     {canEditPrices && <Button
                       size="sm"
                       variant="outline"
@@ -535,6 +547,63 @@ export default function ProductsPage() {
           </div>
         </div>
       </div>
+
+      {/* Per-Product Price History Modal */}
+      {historyModalProduct && (() => {
+        const prodHist = priceHistory.filter((h) => h.product_id === historyModalProduct.id);
+        const typeLabel = (t: string) =>
+          t === "SALE_PRICE" ? "سعر قطاعي"
+          : t === "WHOLESALE_PRICE" ? "سعر جملة"
+          : t === "VIP_PRICE" ? "سعر VIP"
+          : t === "REPLACEMENT_COST" ? "تكلفة التوريد"
+          : t;
+        return (
+          <div className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4">
+            <div className="bg-white rounded-2xl p-6 max-w-2xl w-full max-h-[85vh] overflow-y-auto space-y-4 text-xs shadow-2xl">
+              <div className="flex justify-between items-center border-b pb-3">
+                <div>
+                  <h3 className="font-extrabold text-base">سجل تغييرات الأسعار — {historyModalProduct.name_ar}</h3>
+                  <p className="text-[11px] text-muted mt-0.5">القيمة القديمة والجديدة والمستخدم والتوقيت والسبب</p>
+                </div>
+                <button type="button" aria-label="إغلاق" onClick={() => setHistoryModalProduct(null)}><X className="w-5 h-5" /></button>
+              </div>
+              {prodHist.length === 0 ? (
+                <p className="py-8 text-center font-bold text-muted">لا توجد تغييرات أسعار مسجلة لهذا الصنف حتى الآن.</p>
+              ) : (
+                <div className="overflow-x-auto rounded-lg border">
+                  <table className="w-full text-right text-xs">
+                    <thead className="bg-gray-50 border-b text-muted">
+                      <tr>
+                        <th className="p-2.5">النوع</th>
+                        <th className="p-2.5">من</th>
+                        <th className="p-2.5">إلى</th>
+                        <th className="p-2.5">المستخدم</th>
+                        <th className="p-2.5">التوقيت</th>
+                        <th className="p-2.5">السبب</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y">
+                      {prodHist.map((h) => (
+                        <tr key={h.id}>
+                          <td className="p-2.5 font-bold">{typeLabel(h.price_type)}</td>
+                          <td className="p-2.5 font-mono">{formatCurrency(Number(h.old_price || 0))}</td>
+                          <td className="p-2.5 font-mono font-bold text-brand">{formatCurrency(Number(h.new_price || 0))}</td>
+                          <td className="p-2.5">{userNameById[h.changed_by] || "مستخدم"}</td>
+                          <td className="p-2.5 font-mono text-[11px]">{formatDate(h.effective_at)}</td>
+                          <td className="p-2.5">{h.reason || "-"}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+              <div className="flex justify-end pt-2 border-t">
+                <Button type="button" variant="outline" onClick={() => setHistoryModalProduct(null)}>إغلاق</Button>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
 
       {/* Update Price Modal */}
       {priceModalProduct && (

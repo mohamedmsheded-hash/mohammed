@@ -108,7 +108,7 @@ export default function InventoryPage() {
     const supabase = createClient();
 
     const { data: { user } } = await supabase.auth.getUser();
-    const [{ data: allWhs }, { data: prods }, { data: units }, { data: balances }, { data: resData }, { data: szs }, { data: sizeMovs }, { data: whAccessRows }] =
+    const [{ data: allWhs }, { data: prods }, { data: units }, { data: balances }, { data: resData }, { data: szs }, { data: sizeMovs }, { data: whAccessRows }, { data: profileRow }] =
       await Promise.all([
         supabase.from("warehouses").select("*").order("name_ar"),
         supabase.from("products").select("*").eq("is_active", true).order("name_ar"),
@@ -123,12 +123,15 @@ export default function InventoryPage() {
         user
           ? supabase.from("user_warehouse_access").select("warehouse_id").eq("user_id", user.id)
           : Promise.resolve({ data: [] as any[] }),
+        user
+          ? supabase.from("profiles").select("role_code").eq("id", user.id).maybeSingle()
+          : Promise.resolve({ data: null as any }),
       ]);
 
-    const roleUpper = String(userAccess?.roleCode || "").toUpperCase();
+    const roleUpper = String(profileRow?.role_code || userAccess?.roleCode || "").toUpperCase();
     const isGlobalRole = roleUpper === "ADMIN" || roleUpper === "GENERAL_MANAGER";
     const assignedWhIds = new Set((whAccessRows || []).map((r: any) => r.warehouse_id));
-    const accessScopedAllWhs = !isGlobalRole && assignedWhIds.size > 0
+    const accessScopedAllWhs = !isGlobalRole
       ? (allWhs || []).filter((w: any) => assignedWhIds.has(w.id))
       : (allWhs || []);
 

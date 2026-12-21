@@ -441,8 +441,21 @@ export default function ReturnsPage() {
         status: "APPROVED",
         void_reason: null,
       }, ...current]);
-      const successMessage = `تم اعتماد المرتجع ${returnNumber} وإصدار القيد بنجاح.`;
+      const successMessage = formData.refund_method === "CASH"
+        ? `تم اعتماد المرتجع ${returnNumber} ورد مبلغ ${formatCurrency(Number(result.data.total_refund_amount || refundAmount))} نقداً من «${cashboxName || "الخزينة"}».`
+        : (() => {
+            const debtRed = Number(result.data.debt_reduction_amount ?? projectedDebtReduction);
+            const credAdd = Number(result.data.credit_added_amount ?? projectedCreditAddition);
+            if (credAdd > 0 && debtRed === 0) {
+              return `تم اعتماد المرتجع ${returnNumber} وإضافة ${formatCurrency(credAdd)} كرصيد دائن للعميل (الفاتورة مدفوعة بالكامل).`;
+            }
+            if (credAdd > 0 && debtRed > 0) {
+              return `تم اعتماد المرتجع ${returnNumber}: خُصم ${formatCurrency(debtRed)} من المديونية وأُضيف ${formatCurrency(credAdd)} كرصيد دائن للعميل.`;
+            }
+            return `تم اعتماد المرتجع ${returnNumber} وخصم ${formatCurrency(debtRed)} من مديونية العميل.`;
+          })();
       setActionSuccess(successMessage);
+      alert(successMessage);
       setFormData(createInitialReturnForm());
       setReturnLineDrafts([]);
       setLineErrors({});
@@ -915,6 +928,9 @@ export default function ReturnsPage() {
                     </option>
                     <option value="CASH">رد نقدي فوري من الخزينة</option>
                   </select>
+                  <p className="mt-1 text-[11px] text-gray-500">
+                    خيارات التسوية المعتمدة: رد نقدي من الخزينة أو تسوية لحساب العميل (لا يوجد خيار استبدال تلقائي؛ لعمل استبدال يُسجّل مرتجع ثم فاتورة جديدة).
+                  </p>
                 </div>
               </div>
 

@@ -184,7 +184,7 @@ export default function ReportsAndInventoryAuditPage() {
       for (let offset = 0; ; offset += invoicePageSize) {
         const { data, error } = await supabase
           .from("stock_movements")
-          .select("*")
+          .select("product_id,warehouse_id,product_size_id,size_label_snap,quantity,weight_kg,source_doc_type,movement_at")
           .neq("source_doc_type", "LOAD_TEST")
           .order("movement_at", { ascending: false })
           .range(offset, offset + invoicePageSize - 1);
@@ -282,13 +282,13 @@ export default function ReportsAndInventoryAuditPage() {
         ? supabase.from("profiles").select("id,full_name,job_title,base_salary,commission_rate,current_balance,is_active").eq("is_active", true).order("full_name")
         : okEmpty,
       needEmployees
-        ? supabase.from("employee_ledger_entries").select("*").gte("entry_date", rangeFrom).lte("entry_date", rangeTo).order("entry_date", { ascending: false })
+        ? supabase.from("employee_ledger_entries").select("id,employee_id,entry_date,entry_type,amount,signed_amount,notes").lte("entry_date", rangeTo).order("entry_date", { ascending: false })
         : okEmpty,
       needEmployees
         ? supabase.from("contractors").select("*").eq("is_active", true).order("name_ar")
         : okEmpty,
       needEmployees
-        ? supabase.from("contractor_ledger_entries").select("*").gte("entry_date", rangeFrom).lte("entry_date", rangeTo).order("entry_date", { ascending: false })
+        ? supabase.from("contractor_ledger_entries").select("id,contractor_id,entry_date,entry_type,amount,signed_amount,notes").lte("entry_date", rangeTo).order("entry_date", { ascending: false })
         : okEmpty,
     ]);
 
@@ -1003,10 +1003,10 @@ export default function ReportsAndInventoryAuditPage() {
         const limit = Number(customer.credit_limit || 0);
         return limit > 0 && balance > limit;
       }).length;
-      const totalReceivables = activeDebtCustomers.reduce((sum, customer) => sum + splitCustomerBalance(Number(customer.current_balance || 0)).debtorAmount, 0);
-      const totalCredits = activeDebtCustomers.reduce((sum, customer) => sum + splitCustomerBalance(Number(customer.current_balance || 0)).creditAdvanceAmount, 0);
-      const debtorCount = activeDebtCustomers.filter((c) => splitCustomerBalance(Number(c.current_balance || 0)).debtorAmount > 0).length;
-      const creditCount = activeDebtCustomers.filter((c) => splitCustomerBalance(Number(c.current_balance || 0)).creditAdvanceAmount > 0).length;
+      const totalReceivables = activeDebtCustomers.reduce((sum, customer) => sum + splitCustomerBalance(Number(customer.current_balance || 0), Number(customer.credit_balance || 0)).debtorAmount, 0);
+      const totalCredits = activeDebtCustomers.reduce((sum, customer) => sum + splitCustomerBalance(Number(customer.current_balance || 0), Number(customer.credit_balance || 0)).creditAdvanceAmount, 0);
+      const debtorCount = activeDebtCustomers.filter((c) => splitCustomerBalance(Number(c.current_balance || 0), Number(c.credit_balance || 0)).debtorAmount > 0).length;
+      const creditCount = activeDebtCustomers.filter((c) => splitCustomerBalance(Number(c.current_balance || 0), Number(c.credit_balance || 0)).creditAdvanceAmount > 0).length;
       sections = [{
         title: "مديونيات العملاء والأرصدة الدائنة وحدود الائتمان",
         theme: "blue",
@@ -1018,7 +1018,7 @@ export default function ReportsAndInventoryAuditPage() {
           { key: "status", label: "الموقف", format: "text", align: "start" },
         ],
         rows: activeDebtCustomers.map((customer) => {
-          const { debtorAmount, creditAdvanceAmount } = splitCustomerBalance(Number(customer.current_balance || 0));
+          const { debtorAmount, creditAdvanceAmount } = splitCustomerBalance(Number(customer.current_balance || 0), Number(customer.credit_balance || 0));
           const limit = Number(customer.credit_limit || 0);
           const over = limit > 0 && debtorAmount > limit;
           const status = creditAdvanceAmount > 0
@@ -1110,12 +1110,15 @@ export default function ReportsAndInventoryAuditPage() {
       reportStart = periodStart;
       reportEnd = periodEnd;
       const empRows = employees.map((emp) => {
+        const priorRows = employeeLedger.filter((l) => l.employee_id === emp.id && l.entry_date < periodStart);
+        const openingBalance = priorRows.reduce((s, r) => s + Number(r.signed_amount ?? r.amount ?? 0), 0);
         const rows = employeeLedger.filter((l) => l.employee_id === emp.id && l.entry_date >= periodStart && l.entry_date <= periodEnd);
         const sumType = (t: string) => rows.filter((r) => r.entry_type === t).reduce((s, r) => s + Number(r.amount || 0), 0);
         return {
           id: emp.id,
           name: emp.full_name || "موظف",
           jobTitle: emp.job_title || "-",
+          openingBalance,
           salaries: sumType("SALARY"),
           advances: sumType("ADVANCE"),
           commissions: sumType("COMMISSION"),
@@ -1125,6 +1128,8 @@ export default function ReportsAndInventoryAuditPage() {
         };
       });
       const conRows = contractors.map((con) => {
+        const priorRows = contractorLedger.filter((l) => l.contractor_id === con.id && l.entry_date < periodStart);
+        const openingBalance = priorRows.reduce((s, r) => s + Number(r.signed_amount ?? r.amount ?? 0), 0);
         const rows = contractorLedger.filter((l) => l.contractor_id === con.id && l.entry_date >= periodStart && l.entry_date <= periodEnd);
         const accrued = rows.filter((r) => r.entry_type === "COMMISSION").reduce((s, r) => s + Number(r.amount || 0), 0);
         const settled = rows.filter((r) => r.entry_type === "SETTLEMENT").reduce((s, r) => s + Number(r.amount || 0), 0);
@@ -1132,6 +1137,7 @@ export default function ReportsAndInventoryAuditPage() {
           id: con.id,
           name: con.name_ar,
           rule: con.commission_type === "PERCENT" ? `${Number(con.commission_value || 0)}%` : formatCurrency(Number(con.commission_value || 0)),
+          openingBalance,
           accrued,
           settled,
           currentBalance: Number(con.current_balance || 0),
@@ -1139,6 +1145,8 @@ export default function ReportsAndInventoryAuditPage() {
       });
       const totalAdv = empRows.reduce((s, r) => s + r.advances, 0);
       const totalComm = empRows.reduce((s, r) => s + r.commissions, 0);
+      const totalEmpOpening = empRows.reduce((s, r) => s + r.openingBalance, 0);
+      const totalConOpening = conRows.reduce((s, r) => s + r.openingBalance, 0);
       const totalEmpBal = empRows.reduce((s, r) => s + r.currentBalance, 0);
       const totalConBal = conRows.reduce((s, r) => s + r.currentBalance, 0);
       sections = [{
@@ -1147,15 +1155,17 @@ export default function ReportsAndInventoryAuditPage() {
         columns: [
           { key: "name", label: "الموظف", format: "text", align: "start" },
           { key: "jobTitle", label: "المسمى", format: "text", align: "start" },
+          { key: "openingBalance", label: "رصيد سابق", format: "currency", align: "end" },
           { key: "salaries", label: "رواتب الفترة", format: "currency", align: "end" },
           { key: "commissions", label: "عمولات الفترة", format: "currency", align: "end" },
           { key: "advances", label: "السلف المسحوبة", format: "currency", align: "end" },
           { key: "deductions", label: "الخصومات", format: "currency", align: "end" },
           { key: "settlements", label: "التسويات المصروفة", format: "currency", align: "end" },
-          { key: "currentBalance", label: "الرصيد المستحق الحالي", format: "currency", align: "end" },
+          { key: "currentBalance", label: "الرصيد التراكمي الحالي", format: "currency", align: "end" },
         ],
         rows: empRows.map((r) => ({ id: r.id, cells: r })),
         totals: {
+          openingBalance: totalEmpOpening,
           salaries: empRows.reduce((s, r) => s + r.salaries, 0),
           commissions: totalComm,
           advances: totalAdv,
@@ -1169,12 +1179,14 @@ export default function ReportsAndInventoryAuditPage() {
         columns: [
           { key: "name", label: "المقاول", format: "text", align: "start" },
           { key: "rule", label: "نظام العمولة", format: "text", align: "start" },
+          { key: "openingBalance", label: "رصيد سابق", format: "currency", align: "end" },
           { key: "accrued", label: "عمولات مستحقة بالفترة", format: "currency", align: "end" },
           { key: "settled", label: "تسويات مدفوعة بالفترة", format: "currency", align: "end" },
-          { key: "currentBalance", label: "الرصيد المستحق للمقاول", format: "currency", align: "end" },
+          { key: "currentBalance", label: "الرصيد التراكمي الحالي", format: "currency", align: "end" },
         ],
         rows: conRows.map((r) => ({ id: r.id, cells: r })),
         totals: {
+          openingBalance: totalConOpening,
           accrued: conRows.reduce((s, r) => s + r.accrued, 0),
           settled: conRows.reduce((s, r) => s + r.settled, 0),
           currentBalance: totalConBal,
@@ -1771,6 +1783,11 @@ export default function ReportsAndInventoryAuditPage() {
                 {activeTab === "AUDIT" && auditData.lines.length === 0 && (
                   <p role="status" className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm font-bold text-amber-900">
                     لا توجد حركات أو أرصدة مخزنية مسجلة في هذه الفترة ({periodStart} إلى {periodEnd}).
+                  </p>
+                )}
+                {activeTab === "EXPENSES" && expenses.filter((e) => e.expense_date >= periodStart && e.expense_date <= periodEnd).length === 0 && (
+                  <p role="status" className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm font-bold text-amber-900">
+                    لا توجد سندات مصروفات في هذه الفترة ({periodStart} إلى {periodEnd}). اختر «شهري» أو «سنوي» لعرض الفترات السابقة.
                   </p>
                 )}
                 {zeroReportRowCount(reportDocument.sections) > 0 && (
