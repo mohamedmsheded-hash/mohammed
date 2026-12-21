@@ -85,6 +85,8 @@ export default function SuppliersPage() {
   const [statementTo, setStatementTo] = useState("");
   const [cancelTransaction, setCancelTransaction] = useState<any | null>(null);
   const [cancelTransactionReason, setCancelTransactionReason] = useState("");
+  const [txFilter, setTxFilter] = useState<"ALL" | "RETURNS" | "CREDITS" | "CASH">("ALL");
+  const [feedbackBanner, setFeedbackBanner] = useState<{ type: "success" | "error"; message: string } | null>(null);
 
   const { data, loading, refresh: refreshData, mutate } = useInstantQuery<SuppliersPageData>({
     key: "page:suppliers",
@@ -254,8 +256,12 @@ export default function SuppliersPage() {
         return;
       }
       setTxModalSupplier(null);
+      setTxNotes("");
+      setTxAmount(0);
       await loadData();
-      alert("تم تسجيل حركة الاستقبال/التسوية مع المورد بنجاح!");
+      const msg = txRes.message || "تم تسجيل حركة الاستقبال/التسوية مع المورد بنجاح!";
+      setFeedbackBanner({ type: "success", message: msg });
+      alert(msg);
     } catch (err: any) {
       alert(err.message);
     } finally {
@@ -279,6 +285,9 @@ export default function SuppliersPage() {
       setCancelTransaction(null);
       setCancelTransactionReason("");
       await loadData();
+      const msg = cancelRes.message || "تم إلغاء حركة المورد وعكس أثرها على الرصيد بنجاح.";
+      setFeedbackBanner({ type: "success", message: msg });
+      alert(msg);
     } catch (error) {
       alert(error instanceof Error ? error.message : "تعذر إلغاء حركة المورد");
     } finally {
@@ -439,29 +448,96 @@ export default function SuppliersPage() {
           <StatCard title="عدد الموردين المسجلين" value={activeSuppliers.length} icon={<Building2 className="w-5 h-5 text-blue-600" />} />
         </div>
 
+        {feedbackBanner && (
+          <div
+            role={feedbackBanner.type === "error" ? "alert" : "status"}
+            className={`rounded-card border px-4 py-3 text-xs font-bold flex items-center justify-between gap-2 ${
+              feedbackBanner.type === "error"
+                ? "border-rose-200 bg-rose-50 text-rose-800"
+                : "border-emerald-200 bg-emerald-50 text-emerald-800"
+            }`}
+          >
+            <span>{feedbackBanner.message}</span>
+            <button type="button" onClick={() => setFeedbackBanner(null)} aria-label="إغلاق الرسالة"><X className="w-4 h-4" /></button>
+          </div>
+        )}
+
         <section className="rounded-card border border-border bg-surface p-4 shadow-card">
-          <div className="flex items-center justify-between gap-3">
-            <h2 className="text-sm font-extrabold">قائمة مرتجعات الموردين والتوالف المستقبلة منه</h2>
-            <span className="text-[11px] text-muted">{transactions.filter((tx: any) => ["SUPPLIER_RETURN", "SCRAP_BARTER_OUT"].includes(tx.tx_type)).length} حركة</span>
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div>
+              <h2 className="text-sm font-extrabold">سجل حركات الموردين (المرتجعات، الإشعارات الدائنة والبونص، الدفعات)</h2>
+              <p className="text-[11px] text-muted mt-0.5">جميع الحركات مع إمكانية مراجعة السبب أو إلغاء الحركة وعكس الرصيد</p>
+            </div>
+            <div className="flex flex-wrap items-center gap-1.5 text-[11px] font-bold">
+              {([
+                ["ALL", `الكل (${transactions.length})`],
+                ["CREDITS", `إشعارات وبونص (${transactions.filter((tx: any) => tx.tx_type === "BONUS_CREDIT").length})`],
+                ["RETURNS", `مرتجعات وتوالف (${transactions.filter((tx: any) => ["SUPPLIER_RETURN", "SCRAP_BARTER_OUT"].includes(tx.tx_type)).length})`],
+                ["CASH", `دفعات واستردادات (${transactions.filter((tx: any) => ["ADVANCE_PAYMENT", "SUPPLIER_REFUND"].includes(tx.tx_type)).length})`],
+              ] as const).map(([key, label]) => (
+                <button
+                  key={key}
+                  type="button"
+                  onClick={() => setTxFilter(key)}
+                  className={`rounded-lg border px-2.5 py-1 ${txFilter === key ? "border-brand bg-brand text-white" : "border-border bg-[#f8fafc] text-muted hover:text-foreground"}`}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
           </div>
           <div className="mt-3 overflow-x-auto">
-            <table className="w-full text-right text-xs">
-              <thead className="border-b border-border bg-[#f8fafc] text-muted"><tr><th className="p-2">رقم الحركة</th><th className="p-2">المورد</th><th className="p-2">النوع</th><th className="p-2">التاريخ</th><th className="p-2">المبلغ</th><th className="p-2">الحالة</th><th className="p-2">إجراء</th></tr></thead>
-              <tbody className="divide-y divide-border">
-                {transactions.filter((tx: any) => ["SUPPLIER_RETURN", "SCRAP_BARTER_OUT"].includes(tx.tx_type)).map((tx: any) => (
-                  <tr key={tx.id}>
-                    <td className="p-2 font-mono">{tx.tx_number}</td>
-                    <td className="p-2 font-bold">{suppliers.find((supplier) => supplier.id === tx.supplier_id)?.name_ar || "مورد"}</td>
-                    <td className="p-2">{tx.tx_type === "SUPPLIER_RETURN" ? "مرتجع بضاعة" : "توالف/خردة"}</td>
-                    <td className="p-2">{formatDate(tx.tx_date)}</td>
-                    <td className="p-2 font-black">{formatCurrency(Number(tx.total_amount || 0))}</td>
-                    <td className="p-2"><span className={tx.status === "CANCELLED" ? "text-rose-700" : "text-emerald-700"}>{tx.status === "CANCELLED" ? "ملغاة" : "نشطة"}</span></td>
-                    <td className="p-2">{tx.status !== "CANCELLED" && <Button size="sm" variant="outline" onClick={() => { setCancelTransaction(tx); setCancelTransactionReason(""); }}>إلغاء الحركة</Button>}</td>
-                  </tr>
-                ))}
-                {transactions.filter((tx: any) => ["SUPPLIER_RETURN", "SCRAP_BARTER_OUT"].includes(tx.tx_type)).length === 0 && <tr><td colSpan={7} className="p-6 text-center text-muted">لا توجد مرتجعات موردين مسجلة</td></tr>}
-              </tbody>
-            </table>
+            {(() => {
+              const txTypeLabel = (t: string) =>
+                t === "SUPPLIER_RETURN"
+                  ? "مرتجع بضاعة"
+                  : t === "SCRAP_BARTER_OUT"
+                  ? "توالف/خردة"
+                  : t === "BONUS_CREDIT"
+                  ? "إشعار دائن / بونص"
+                  : t === "ADVANCE_PAYMENT"
+                  ? "دفعة مقدمة"
+                  : "استرداد من المورد";
+              const visibleTxs = transactions.filter((tx: any) => {
+                if (txFilter === "CREDITS") return tx.tx_type === "BONUS_CREDIT";
+                if (txFilter === "RETURNS") return ["SUPPLIER_RETURN", "SCRAP_BARTER_OUT"].includes(tx.tx_type);
+                if (txFilter === "CASH") return ["ADVANCE_PAYMENT", "SUPPLIER_REFUND"].includes(tx.tx_type);
+                return true;
+              });
+              return (
+                <table className="w-full text-right text-xs">
+                  <thead className="border-b border-border bg-[#f8fafc] text-muted">
+                    <tr>
+                      <th className="p-2">رقم الحركة</th>
+                      <th className="p-2">المورد</th>
+                      <th className="p-2">النوع</th>
+                      <th className="p-2">التاريخ</th>
+                      <th className="p-2">البيان / السبب</th>
+                      <th className="p-2">المبلغ</th>
+                      <th className="p-2">الحالة</th>
+                      <th className="p-2">إجراء</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-border">
+                    {visibleTxs.map((tx: any) => (
+                      <tr key={tx.id}>
+                        <td className="p-2 font-mono">{tx.tx_number}</td>
+                        <td className="p-2 font-bold">{suppliers.find((supplier) => supplier.id === tx.supplier_id)?.name_ar || "مورد"}</td>
+                        <td className="p-2 font-semibold">{txTypeLabel(tx.tx_type)}</td>
+                        <td className="p-2">{formatDate(tx.tx_date)}</td>
+                        <td className="p-2 text-muted max-w-xs truncate" title={tx.notes || ""}>{tx.notes || "-"}</td>
+                        <td className="p-2 font-black">{formatCurrency(Number(tx.total_amount || 0))}</td>
+                        <td className="p-2"><span className={tx.status === "CANCELLED" ? "text-rose-700 font-bold" : "text-emerald-700 font-bold"}>{tx.status === "CANCELLED" ? "ملغاة" : "نشطة"}</span></td>
+                        <td className="p-2">{tx.status !== "CANCELLED" && <Button size="sm" variant="outline" onClick={() => { setCancelTransaction(tx); setCancelTransactionReason(""); }}>إلغاء الحركة</Button>}</td>
+                      </tr>
+                    ))}
+                    {visibleTxs.length === 0 && (
+                      <tr><td colSpan={8} className="p-6 text-center text-muted">لا توجد حركات موردين مطابقة في هذا التصنيف</td></tr>
+                    )}
+                  </tbody>
+                </table>
+              );
+            })()}
           </div>
         </section>
 

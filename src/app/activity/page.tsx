@@ -47,6 +47,8 @@ export default function ActivityPage() {
   const [actionFilter, setActionFilter] = useState("ALL");
   const [selectedLog, setSelectedLog] = useState<AuditLogRow | null>(null);
   const [loadError, setLoadError] = useState("");
+  const [page, setPage] = useState(1);
+  const [pageSize, setPageSize] = useState(25);
 
   const loadLogs = async (silent = false) => {
     if (!silent) setLoading(true);
@@ -137,6 +139,10 @@ export default function ActivityPage() {
     return matchesSearch && matchesAction;
   });
 
+  const totalPages = Math.max(1, Math.ceil(filteredLogs.length / pageSize));
+  const currentPage = Math.min(page, totalPages);
+  const paginatedLogs = filteredLogs.slice((currentPage - 1) * pageSize, currentPage * pageSize);
+
   const getActionBadgeColor = (action: string) => {
     switch (action) {
       case "APPROVE":
@@ -222,7 +228,7 @@ export default function ActivityPage() {
               type="text"
               placeholder="ابحث في تفاصيل الحركة أو اسم الموظف أو رقم السجل..."
               value={searchTerm}
-              onChange={(e) => setSearchTerm(e.target.value)}
+              onChange={(e) => { setSearchTerm(e.target.value); setPage(1); }}
               className="w-full pr-9 pl-4 py-2 border border-gray-300 rounded-lg text-sm focus:outline-hidden focus:border-primary focus:ring-1 focus:ring-primary"
             />
           </div>
@@ -231,7 +237,7 @@ export default function ActivityPage() {
             <Filter className="w-4 h-4 text-gray-400" />
             <select
               value={actionFilter}
-              onChange={(e) => setActionFilter(e.target.value)}
+              onChange={(e) => { setActionFilter(e.target.value); setPage(1); }}
               className="border border-gray-300 rounded-lg px-3 py-2 text-sm focus:outline-hidden focus:border-primary bg-white min-w-[170px]"
             >
               <option value="ALL">جميع أنواع العمليات</option>
@@ -240,6 +246,8 @@ export default function ActivityPage() {
               <option value="CREATE_RESERVATION">إنشاء حجز</option>
               <option value="ADJUST_STOCK">تسوية مخزون</option>
               <option value="TRANSFER_STOCK">تحويل بين المخازن</option>
+              <option value="CREATE_SUPPLIER_TX">حركة / إشعار مورد</option>
+              <option value="CANCEL_SUPPLIER_TX">إلغاء حركة مورد</option>
               <option value="UPDATE_ORG_SETTINGS">تحديث إعدادات الشركة</option>
               <option value="RESTORE_FULL_BACKUP">استعادة نسخة احتياطية</option>
               <option value="EXPORT_FULL_BACKUP">تصدير نسخة احتياطية</option>
@@ -258,7 +266,7 @@ export default function ActivityPage() {
                 {loading ? "جاري تحميل سجل الحركات..." : "لا توجد حركات مسجلة"}
               </p>
             )}
-            {filteredLogs.map((log) => (
+            {paginatedLogs.map((log) => (
               <article key={log.id} className="p-4 space-y-2 text-xs">
                 <div className="flex items-start justify-between gap-2">
                   <div className="min-w-0">
@@ -298,7 +306,7 @@ export default function ActivityPage() {
               </thead>
               <tbody className="divide-y divide-gray-100">
                 {filteredLogs.length === 0 && <tr><td colSpan={6} className="py-8 text-center text-gray-500">{loading ? "بنحمّل سجل الحركات..." : "مفيش حركات مسجلة لحد دلوقتي"}</td></tr>}
-                {filteredLogs.map((log) => (
+                {paginatedLogs.map((log) => (
                   <tr key={log.id} className="hover:bg-gray-50/70 transition-colors">
                     <td className="py-3.5 px-4 font-mono">
                       <div className="font-bold text-gray-900 text-xs">{log.created_at}</div>
@@ -339,6 +347,44 @@ export default function ActivityPage() {
               </tbody>
             </table>
           </div>
+          {filteredLogs.length > 0 && (
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-t border-gray-200 bg-gray-50/70 px-4 py-3 text-xs">
+              <div className="flex items-center gap-2 text-gray-600">
+                <span>
+                  عرض <strong>{(currentPage - 1) * pageSize + 1}</strong> إلى <strong>{Math.min(currentPage * pageSize, filteredLogs.length)}</strong> من أصل <strong>{filteredLogs.length}</strong> حركة
+                </span>
+                <select
+                  aria-label="عدد الصفوف في الصفحة"
+                  value={pageSize}
+                  onChange={(e) => { setPageSize(Number(e.target.value)); setPage(1); }}
+                  className="rounded border border-gray-300 bg-white px-2 py-1 font-bold"
+                >
+                  <option value={25}>25 / صفحة</option>
+                  <option value={50}>50 / صفحة</option>
+                  <option value={100}>100 / صفحة</option>
+                </select>
+              </div>
+              <div className="flex items-center gap-2">
+                <Button
+                  size="sm"
+                  variant="outline"
+                  disabled={currentPage <= 1}
+                  onClick={() => setPage((p) => Math.max(1, p - 1))}
+                >
+                  السابق
+                </Button>
+                <span className="font-bold text-gray-700">صفحة {currentPage} من {totalPages}</span>
+                <Button
+                  size="sm"
+                  variant="outline"
+                  disabled={currentPage >= totalPages}
+                  onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
+                >
+                  التالي
+                </Button>
+              </div>
+            </div>
+          )}
         </div>
       </div>
 

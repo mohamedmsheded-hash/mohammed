@@ -16,6 +16,7 @@ import {
   XCircle,
 } from "lucide-react";
 import { AppShell } from "@/components/layout/app-shell";
+import { createClient } from "@/lib/supabase/client";
 import { StatCard } from "@/components/ui/stat-card";
 import { Button } from "@/components/ui/button";
 import { StatusBadge } from "@/components/ui/status-badge";
@@ -173,6 +174,45 @@ export default function ExcelCenterPage() {
       setBanner({ type: "success", message: "تم تنزيل قالب العملاء والمديونيات (XLSX) بنجاح." });
     } catch (err: any) {
       setBanner({ type: "error", message: `فشل تحميل القالب: ${err?.message || "خطأ غير متوقع"}` });
+    }
+  };
+
+  const handleExportLiveProducts = async () => {
+    try {
+      setBanner(null);
+      const supabase = createClient();
+      const [{ data: prods, error: prodErr }, { data: whs }, { data: bals }] = await Promise.all([
+        supabase.from("products").select("id,code,name_ar,current_sale_price,wholesale_price,vip_price,replacement_cost,is_active,category:product_categories(name_ar),unit:units(name_ar)").order("name_ar").limit(1000),
+        supabase.from("warehouses").select("id,name_ar").eq("is_active", true).order("name_ar"),
+        supabase.from("stock_balances").select("product_id,warehouse_id,balance"),
+      ]);
+      if (prodErr) throw prodErr;
+      const balMap = new Map<string, number>();
+      (bals || []).forEach((b: any) => balMap.set(`${b.product_id}::${b.warehouse_id}`, Number(b.balance || 0)));
+      const exportRows = (prods || []).map((p: any) => {
+        const row: Record<string, any> = {
+          "كود الصنف": p.code,
+          "اسم الصنف": p.name_ar,
+          "التصنيف": p.category?.name_ar || "-",
+          "الوحدة": p.unit?.name_ar || "-",
+          "سعر القطاعي": Number(p.current_sale_price || 0),
+          "سعر الجملة": Number(p.wholesale_price || p.current_sale_price || 0),
+          "سعر VIP": Number(p.vip_price || p.current_sale_price || 0),
+          "تكلفة التوريد": Number(p.replacement_cost || 0),
+        };
+        (whs || []).forEach((w: any) => {
+          row[`رصيد ${w.name_ar}`] = balMap.get(`${p.id}::${w.id}`) || 0;
+        });
+        row["الحالة"] = p.is_active === false ? "موقوف" : "نشط";
+        return row;
+      });
+      const wb = XLSX.utils.book_new();
+      const ws = XLSX.utils.json_to_sheet(exportRows);
+      XLSX.utils.book_append_sheet(wb, ws, "دليل الأصناف");
+      XLSX.writeFile(wb, `دليل_الأصناف_الحي_${new Date().toISOString().slice(0, 10)}.xlsx`);
+      setBanner({ type: "success", message: `تم تصدير ${exportRows.length} صنف من البيانات الحية بنجاح.` });
+    } catch (err: any) {
+      setBanner({ type: "error", message: `تعذر تصدير دليل الأصناف: ${err?.message || "خطأ غير متوقع"}` });
     }
   };
 
@@ -570,6 +610,21 @@ export default function ExcelCenterPage() {
               <Download className="w-3.5 h-3.5" />
               <span>تنزيل القالب (XLSX)</span>
             </Button>
+          </div>
+
+          <div className="bg-surface border border-border rounded-card p-5 shadow-card space-y-3 md:col-span-3 border-brand/30 bg-brand-soft/30">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div>
+                <h3 className="text-sm font-extrabold text-foreground">تصدير البيانات الحية — دليل الأصناف والأسعار والأرصدة</h3>
+                <p className="text-xs text-muted mt-0.5">
+                  تنزيل ملف Excel يحتوي على جميع الأصناف الحالية وأسعار البيع والتكلفة والرصيد الفعلي بكل مخزن.
+                </p>
+              </div>
+              <Button variant="default" size="sm" onClick={() => void handleExportLiveProducts()}>
+                <Download className="w-3.5 h-3.5" />
+                <span>تصدير دليل الأصناف الحالي (XLSX)</span>
+              </Button>
+            </div>
           </div>
         </div>
       )}

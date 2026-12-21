@@ -456,8 +456,13 @@ export async function cancelSupplierTransactionAction(
     revalidatePath("/suppliers");
     revalidatePath("/purchases");
     revalidatePath("/finance");
+    revalidatePath("/activity");
     revalidatePath("/");
-    return { success: true, data };
+    return {
+      success: true,
+      data,
+      message: "تم إلغاء حركة المورد وعكس أثرها على الرصيد بنجاح.",
+    };
   } catch (err) {
     return { success: false, message: toArabicActionError(err, "تعذر إلغاء حركة المورد.") };
   }
@@ -524,11 +529,40 @@ export async function createSupplierTransactionAction(
       return { success: false, message: toArabicActionError(error, "تعذر تنفيذ حركة المورد.") };
     }
 
+    const txTypeLabels: Record<string, string> = {
+      SUPPLIER_RETURN: "مرتجع بضاعة للمورد",
+      SCRAP_BARTER_OUT: "توالف/خردة مقايضة",
+      ADVANCE_PAYMENT: "دفعة مقدمة للمورد",
+      BONUS_CREDIT: "إشعار دائن / بونص / خصم من المورد",
+      SUPPLIER_REFUND: "استرداد مبلغ من المورد",
+    };
+    await supabase.from("audit_logs").insert({
+      organization_id: profile.organization_id,
+      user_id: profile.id,
+      action: "CREATE_SUPPLIER_TX",
+      entity_name: "supplier_transactions",
+      entity_id: (data as any)?.tx_id || validated.supplier_id,
+      new_values: {
+        supplier_id: validated.supplier_id,
+        tx_type: validated.tx_type,
+        tx_label: txTypeLabels[validated.tx_type] || validated.tx_type,
+        amount: validated.amount,
+        tx_date: validated.tx_date,
+        notes: validated.notes || null,
+        tx_number: (data as any)?.tx_number || null,
+      },
+    });
+
     revalidatePath("/suppliers");
     revalidatePath("/inventory");
     revalidatePath("/finance");
     revalidatePath("/reports");
-    return { success: true, result: data };
+    revalidatePath("/activity");
+    return {
+      success: true,
+      result: data,
+      message: `تم تسجيل ${txTypeLabels[validated.tx_type] || "حركة المورد"} بنجاح.`,
+    };
   } catch (err) {
     return { success: false, message: toArabicActionError(err, "تعذر تنفيذ حركة المورد.") };
   }

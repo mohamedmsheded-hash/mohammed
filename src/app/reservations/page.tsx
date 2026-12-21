@@ -1,7 +1,8 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { Suspense, useEffect, useState } from "react";
 import Link from "next/link";
+import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { BookmarkCheck, Search } from "lucide-react";
 import { AppShell } from "@/components/layout/app-shell";
 import { StatusBadge } from "@/components/ui/status-badge";
@@ -19,10 +20,22 @@ interface ReservationRow {
   customer: { name_ar: string } | null;
 }
 
-export default function ReservationsPage() {
+function ReservationsContent() {
+  const router = useRouter();
+  const pathname = usePathname();
+  const searchParams = useSearchParams();
   const [rows, setRows] = useState<ReservationRow[]>([]);
   const [loading, setLoading] = useState(true);
-  const [search, setSearch] = useState("");
+  const [search, setSearch] = useState(() => searchParams.get("q") || "");
+  const [statusFilter, setStatusFilter] = useState<string>(() => searchParams.get("status") || "ALL");
+
+  const syncUrlParams = (nextSearch: string, nextStatus: string) => {
+    const params = new URLSearchParams();
+    if (nextSearch.trim()) params.set("q", nextSearch.trim());
+    if (nextStatus && nextStatus !== "ALL") params.set("status", nextStatus);
+    const qs = params.toString();
+    router.replace(qs ? `${pathname}?${qs}` : pathname, { scroll: false });
+  };
 
   useEffect(() => {
     void (async () => {
@@ -40,10 +53,28 @@ export default function ReservationsPage() {
     })();
   }, []);
 
+  const counts = {
+    ALL: rows.length,
+    RESERVED: rows.filter((r) => r.status === "RESERVED").length,
+    PARTIAL_DELIVERY: rows.filter((r) => r.status === "PARTIAL_DELIVERY").length,
+    COMPLETED: rows.filter((r) => r.status === "COMPLETED").length,
+    CANCELLED: rows.filter((r) => r.status === "CANCELLED").length,
+  };
+
   const filtered = rows.filter((row) => {
     const query = search.trim().toLowerCase();
-    return !query || row.reservation_number.toLowerCase().includes(query) || row.customer?.name_ar?.toLowerCase().includes(query);
+    const matchesSearch = !query || row.reservation_number.toLowerCase().includes(query) || row.customer?.name_ar?.toLowerCase().includes(query);
+    const matchesStatus = statusFilter === "ALL" || row.status === statusFilter;
+    return matchesSearch && matchesStatus;
   });
+
+  const statusTabs = [
+    { key: "ALL", label: "الكل", count: counts.ALL },
+    { key: "RESERVED", label: "محجوز", count: counts.RESERVED },
+    { key: "PARTIAL_DELIVERY", label: "صرف جزئي", count: counts.PARTIAL_DELIVERY },
+    { key: "COMPLETED", label: "تم الصرف", count: counts.COMPLETED },
+    { key: "CANCELLED", label: "ملغية", count: counts.CANCELLED },
+  ];
 
   return (
     <AppShell title="الحجوزات" breadcrumb="المبيعات والحجوزات">
@@ -53,17 +84,43 @@ export default function ReservationsPage() {
             <BookmarkCheck className="w-6 h-6 text-brand" />
             الحجوزات المحجوزة
           </h1>
-          <p className="text-xs text-muted mt-1">أحدث 200 حجز مع البحث والفتح السريع لتفاصيل كل حجز</p>
+          <p className="text-xs text-muted mt-1">أحدث 200 حجز مع البحث والتصفية حسب الحالة والفتح السريع لتفاصيل كل حجز</p>
         </div>
 
-        <div className="relative max-w-md">
-          <Search className="w-4 h-4 text-muted absolute right-3 top-2.5" />
-          <input
-            value={search}
-            onChange={(event) => setSearch(event.target.value)}
-            placeholder="بحث برقم الحجز أو اسم العميل..."
-            className="w-full h-9 pr-9 pl-3 bg-surface border border-border rounded-element text-xs"
-          />
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="relative max-w-md flex-1">
+            <Search className="w-4 h-4 text-muted absolute right-3 top-2.5" />
+            <input
+              value={search}
+              onChange={(event) => {
+                const val = event.target.value;
+                setSearch(val);
+                syncUrlParams(val, statusFilter);
+              }}
+              placeholder="بحث برقم الحجز أو اسم العميل..."
+              className="w-full h-9 pr-9 pl-3 bg-surface border border-border rounded-element text-xs"
+            />
+          </div>
+          <div className="flex flex-wrap items-center gap-1.5" role="group" aria-label="تصفية حسب حالة الحجز">
+            {statusTabs.map((tab) => (
+              <button
+                key={tab.key}
+                type="button"
+                aria-pressed={statusFilter === tab.key}
+                onClick={() => {
+                  setStatusFilter(tab.key);
+                  syncUrlParams(search, tab.key);
+                }}
+                className={`h-8 rounded-lg border px-3 text-xs font-bold ${
+                  statusFilter === tab.key
+                    ? "border-brand bg-brand text-white"
+                    : "border-border bg-surface text-muted hover:text-foreground"
+                }`}
+              >
+                {tab.label} ({tab.count})
+              </button>
+            ))}
+          </div>
         </div>
 
         <div className="bg-surface border border-border rounded-card overflow-hidden shadow-card">
@@ -141,5 +198,13 @@ export default function ReservationsPage() {
         </div>
       </div>
     </AppShell>
+  );
+}
+
+export default function ReservationsPage() {
+  return (
+    <Suspense fallback={<AppShell title="الحجوزات" breadcrumb="المبيعات والحجوزات"><p className="p-8 text-center text-xs text-muted">جاري تحميل الحجوزات...</p></AppShell>}>
+      <ReservationsContent />
+    </Suspense>
   );
 }

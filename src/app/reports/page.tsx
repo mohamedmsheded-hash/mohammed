@@ -1,6 +1,7 @@
 "use client";
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import * as XLSX from "xlsx";
 import {
   BarChart3,
   Calendar as CalendarIcon,
@@ -87,6 +88,7 @@ export default function ReportsAndInventoryAuditPage() {
 
   // Period Audit State
   const [periodType, setPeriodType] = useState<AuditPeriodType>("DAILY");
+  const [selectedMonth, setSelectedMonth] = useState(() => toYmd(today).slice(0, 7));
   const [customStart, setCustomStart] = useState(toYmd(today));
   const [customEnd, setCustomEnd] = useState(toYmd(today));
   const [selectedAuditWarehouseId, setSelectedAuditWarehouseId] = useState("");
@@ -94,7 +96,7 @@ export default function ReportsAndInventoryAuditPage() {
   const [pdfIncludeSignatures, setPdfIncludeSignatures] = useState(true);
   const [savingSnap, setSavingSnap] = useState(false);
 
-  const reportDataKey = [activeTab, periodType, customStart, customEnd, calYear, calMonth].join("|");
+  const reportDataKey = [activeTab, periodType, selectedMonth, customStart, customEnd, calYear, calMonth].join("|");
 
   const loadAllData = useCallback(async () => {
     const requestId = ++loadSequence.current;
@@ -120,8 +122,12 @@ export default function ReportsAndInventoryAuditPage() {
       auditFrom = toYmd(weekStart);
       auditTo = todayStr;
     } else if (periodType === "MONTHLY") {
-      auditFrom = `${todayStr.slice(0, 7)}-01`;
-      auditTo = todayStr;
+      const [yy, mm] = selectedMonth.split("-").map(Number);
+      const safeY = yy || now.getFullYear();
+      const safeM = mm || now.getMonth() + 1;
+      const lastDay = new Date(safeY, safeM, 0).getDate();
+      auditFrom = `${safeY}-${String(safeM).padStart(2, "0")}-01`;
+      auditTo = `${safeY}-${String(safeM).padStart(2, "0")}-${String(lastDay).padStart(2, "0")}`;
     } else if (periodType === "YEARLY") {
       auditFrom = `${now.getFullYear()}-01-01`;
       auditTo = `${now.getFullYear()}-12-31`;
@@ -370,7 +376,7 @@ export default function ReportsAndInventoryAuditPage() {
     } finally {
       if (requestId === loadSequence.current) setLoading(false);
     }
-  }, [activeTab, calYear, calMonth, customStart, customEnd, periodType, reportDataKey]);
+  }, [activeTab, calYear, calMonth, customStart, customEnd, periodType, reportDataKey, selectedMonth]);
 
   useRealtimeRefresh(
     ["organizations", "products", "sales_invoices", "sales_invoice_lines", "sales_returns", "goods_receipts", "goods_receipt_lines", "reservations", "reservation_lines", "receipts", "expenses", "stock_movements", "stock_balances", "customers", "inventory_snapshots"],
@@ -478,10 +484,14 @@ export default function ReportsAndInventoryAuditPage() {
       };
     }
     if (periodType === "MONTHLY") {
-      const ym = todayStr.slice(0, 7);
+      const [yy, mm] = selectedMonth.split("-").map(Number);
+      const safeY = yy || now.getFullYear();
+      const safeM = mm || now.getMonth() + 1;
+      const lastDay = new Date(safeY, safeM, 0).getDate();
+      const ym = `${safeY}-${String(safeM).padStart(2, "0")}`;
       return {
         periodStart: `${ym}-01`,
-        periodEnd: todayStr,
+        periodEnd: `${ym}-${String(lastDay).padStart(2, "0")}`,
         periodLabelAr: `الجرد الشهري لشهر ${ym}`,
       };
     }
@@ -498,7 +508,7 @@ export default function ReportsAndInventoryAuditPage() {
       periodEnd: customEnd,
       periodLabelAr: `جرد فترة مخصصة (من ${customStart} إلى ${customEnd})`,
     };
-  }, [periodType, customStart, customEnd]);
+  }, [periodType, selectedMonth, customStart, customEnd]);
 
   // Compile Period Audit Lines per Product & Warehouse + Outbound Weights per Item & Size
   const auditData = useMemo(() => {
@@ -816,8 +826,9 @@ export default function ReportsAndInventoryAuditPage() {
     : null;
   const reportDataReady = !loading && !loadError && !customRangeError && loadedDataKey === reportDataKey;
 
-  const reportDocument = useMemo<ReportDocumentData | null>(() => {
-    if (!reportDataReady) return null;
+  const reportBuildResult = useMemo<{ doc: ReportDocumentData | null; error: string | null }>(() => {
+    if (!reportDataReady) return { doc: null, error: null };
+    try {
 
     const todayDate = toYmd(today);
     let type: ReportType;
@@ -1282,7 +1293,7 @@ export default function ReportsAndInventoryAuditPage() {
       ];
     }
 
-    return reportDocumentSchema.parse({
+    const parsed = reportDocumentSchema.parse({
       type,
       periodType: reportPeriodType,
       periodStart: reportStart,
@@ -1302,7 +1313,40 @@ export default function ReportsAndInventoryAuditPage() {
       kpis,
       sections,
     });
+    return { doc: parsed, error: null };
+    } catch (err) {
+      return {
+        doc: null,
+        error: err instanceof Error ? `تعذر بناء التقرير: ${err.message}` : "تعذر بناء بيانات التقرير لهذه الفترة.",
+      };
+    }
   }, [reportDataReady, activeTab, periodType, periodStart, periodEnd, selectedDate, dayTypeFilter, dayInvoices, dayPurchases, dayReservations, dayReceipts, dayExpenses, selectedDayStats.salesTotal, auditData, customers, expenses, employees, employeeLedger, contractors, contractorLedger, org, pdfIncludePrices, pdfIncludeSignatures, showZeroRows, today]);
+
+  const reportDocument = reportBuildResult.doc;
+  const reportBuildError = reportBuildResult.error;
+
+  const handleDownloadExcel = () => {
+    if (!reportDataReady || !reportDocument) return;
+    const wb = XLSX.utils.book_new();
+    reportDocument.sections.forEach((section, idx) => {
+      const sheetRows = section.rows.map((row) => {
+        const obj: Record<string, any> = {};
+        section.columns.forEach((col) => {
+          obj[col.label] = row.cells[col.key] ?? "";
+        });
+        return obj;
+      });
+      if (sheetRows.length === 0) return;
+      const ws = XLSX.utils.json_to_sheet(sheetRows);
+      const sheetName = section.title.slice(0, 28) || `تقرير_${idx + 1}`;
+      XLSX.utils.book_append_sheet(wb, ws, sheetName.replace(/[:\\/?*\[\]]/g, " "));
+    });
+    if (wb.SheetNames.length === 0) {
+      alert("لا توجد صفوف قابلة للتصدير في هذه الفترة.");
+      return;
+    }
+    XLSX.writeFile(wb, `${reportDocument.fileName}.xlsx`);
+  };
 
   const handlePrintReport = () => {
     if (!reportDataReady || !reportDocument || reportAction) return;
@@ -1381,6 +1425,9 @@ export default function ReportsAndInventoryAuditPage() {
             <Button className="h-9 px-2.5 text-xs" variant="outline" onClick={handlePrintReport} disabled={!reportDataReady || !reportDocument || reportAction !== null}>
               <Printer className="h-4 w-4" aria-hidden="true" />
               <span>{reportAction === "print" ? "جاري الفتح" : "طباعة"}</span>
+            </Button>
+            <Button className="h-9 px-2.5 text-xs" variant="outline" onClick={handleDownloadExcel} disabled={!reportDataReady || !reportDocument || reportAction !== null}>
+              <span>تصدير Excel</span>
             </Button>
             <Button className="h-9 px-2.5 text-xs" variant="default" onClick={handleDownloadPdf} disabled={!reportDataReady || !reportDocument || reportAction !== null}>
               <span>{reportAction === "pdf" ? "جاري التنزيل" : "تنزيل PDF"}</span>
@@ -1682,6 +1729,24 @@ export default function ReportsAndInventoryAuditPage() {
                 </div>
               </div>
 
+              {periodType === "MONTHLY" && (
+                <div className="flex flex-wrap items-end gap-3 border-t border-border pt-3 text-xs">
+                  <div className="flex flex-col gap-1">
+                    <label htmlFor="monthly-period-picker" className="font-bold">اختر الشهر</label>
+                    <input
+                      id="monthly-period-picker"
+                      type="month"
+                      dir="ltr"
+                      value={selectedMonth}
+                      onChange={(e) => {
+                        if (e.target.value) setSelectedMonth(e.target.value);
+                      }}
+                      className="h-9 rounded-md border border-border px-3 font-mono font-bold"
+                    />
+                  </div>
+                </div>
+              )}
+
               {periodType === "CUSTOM" && (
                 <div className="flex flex-wrap items-end gap-3 border-t border-border pt-3 text-xs">
                   <div className="flex flex-col gap-1">
@@ -1697,8 +1762,17 @@ export default function ReportsAndInventoryAuditPage() {
               )}
             </div>
 
-            {reportDataReady && reportDocument ? (
+            {loading || loadedDataKey !== reportDataKey ? (
+              <p role="status" aria-live="polite" className="text-sm font-bold text-[#374151]">جارٍ تحميل وتجهيز بيانات التقرير...</p>
+            ) : reportBuildError ? (
+              <p role="alert" className="rounded-lg border border-rose-200 bg-rose-50 p-3 text-sm font-bold text-rose-800">{reportBuildError}</p>
+            ) : reportDataReady && reportDocument ? (
               <div className="space-y-3">
+                {activeTab === "AUDIT" && auditData.lines.length === 0 && (
+                  <p role="status" className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm font-bold text-amber-900">
+                    لا توجد حركات أو أرصدة مخزنية مسجلة في هذه الفترة ({periodStart} إلى {periodEnd}).
+                  </p>
+                )}
                 {zeroReportRowCount(reportDocument.sections) > 0 && (
                   <button
                     type="button"
@@ -1712,7 +1786,7 @@ export default function ReportsAndInventoryAuditPage() {
                 <ReportDocument report={reportDocument} headingLevel={2} />
               </div>
             ) : (
-              <p role="status" aria-live="polite" className="text-sm font-bold text-[#374151]">بيانات التقرير غير جاهزة للعرض أو التصدير.</p>
+              <p role="status" aria-live="polite" className="text-sm font-bold text-[#374151]">لا توجد بيانات كافية لعرض التقرير لهذه الفترة.</p>
             )}
 
             {/* Saved Snapshots Archive List */}

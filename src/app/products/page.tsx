@@ -1,14 +1,15 @@
 "use client";
 
 import React, { useEffect, useState } from "react";
-import { Package, PlusCircle, Search, Edit3, History, X, PowerOff, Percent, Trash2, RotateCcw, Sliders } from "lucide-react";
+import * as XLSX from "xlsx";
+import { Package, PlusCircle, Search, Edit3, History, X, PowerOff, Percent, Trash2, RotateCcw, Sliders, Download } from "lucide-react";
 import { AppShell } from "@/components/layout/app-shell";
 import { Button } from "@/components/ui/button";
 import { NumericInput } from "@/components/ui/numeric-input";
 import { formatCurrency, formatDate } from "@/lib/utils";
 import { createClient } from "@/lib/supabase/client";
 import { useInstantQuery } from "@/lib/cache/use-instant-query";
-import { deactivateProductAction, reactivateProductAction, deleteProductAction, updateProductPriceAction, createProductAction, updateProductTaxAction, saveProductSizeAction, deleteProductSizeAction, updateBrandBagWeightAction, updateProductSettingsAction } from "@/server/actions/products";
+import { deactivateProductAction, reactivateProductAction, deleteProductAction, getProductRelationsSummaryAction, updateProductPriceAction, createProductAction, updateProductTaxAction, saveProductSizeAction, deleteProductSizeAction, updateBrandBagWeightAction, updateProductSettingsAction } from "@/server/actions/products";
 import { resolveEffectiveBagWeightKg } from "@/lib/weight-conversion";
 import { useShell } from "@/components/layout/shell-context";
 import { hasPermission } from "@/lib/auth/permissions";
@@ -23,6 +24,8 @@ interface ProductsPageData {
   priceHistory: any[];
   sizeBalanceById: Record<string, number>;
   unallocatedByProductId: Record<string, number>;
+  stockByProductWh: Record<string, Record<string, number>>;
+  userNameById: Record<string, string>;
 }
 
 const createInitialNewProduct = (defaultCategoryId = "", defaultUnitId = "") => ({
@@ -53,19 +56,20 @@ export default function ProductsPage() {
   const { data, loading, refresh, mutate } = useInstantQuery<ProductsPageData>({
     key: `page:products:${organizationId}`,
     tables: ["products", "product_categories", "units", "brands", "product_sizes", "warehouses", "product_price_history", "product_unit_conversions", "stock_balances", "stock_movements"],
-    initialData: { products: [], categories: [], units: [], brands: [], sizes: [], warehouses: [], priceHistory: [], sizeBalanceById: {}, unallocatedByProductId: {} },
+    initialData: { products: [], categories: [], units: [], brands: [], sizes: [], warehouses: [], priceHistory: [], sizeBalanceById: {}, unallocatedByProductId: {}, stockByProductWh: {}, userNameById: {} },
     fetcher: async () => {
       const supabase = createClient();
-      const [{ data: prods }, { data: cats }, { data: u }, { data: brs }, { data: szs }, { data: whs }, { data: hist }, { data: balances }, { data: sizeMovs }] = await Promise.all([
+      const [{ data: prods }, { data: cats }, { data: u }, { data: brs }, { data: szs }, { data: whs }, { data: hist }, { data: balances }, { data: sizeMovs }, { data: profs }] = await Promise.all([
         supabase.from("products").select("*, category:product_categories(name_ar), unit:units(code,name_ar), brand:brands(id,name_ar,default_bag_weight_kg)").order("name_ar").limit(500),
         supabase.from("product_categories").select("*").order("name_ar"),
         supabase.from("units").select("*").order("name_ar"),
         supabase.from("brands").select("*").order("name_ar"),
         supabase.from("product_sizes").select("*").order("sort_order").order("size_label"),
         supabase.from("warehouses").select("id,name_ar,is_scrap_yard").eq("is_active", true).order("name_ar"),
-        supabase.from("product_price_history").select("*, product:products(name_ar)").order("effective_at", { ascending: false }).limit(20),
+        supabase.from("product_price_history").select("*, product:products(name_ar)").order("effective_at", { ascending: false }).limit(50),
         supabase.from("stock_balances").select("warehouse_id,product_id,balance"),
         supabase.from("stock_movements").select("warehouse_id,product_id,product_size_id,quantity").not("product_size_id", "is", null),
+        supabase.from("profiles").select("id,full_name"),
       ]);
       const activeWhIds = new Set((whs || []).map((w: any) => w.id));
       const sizeBalanceById: Record<string, number> = {};
@@ -78,13 +82,20 @@ export default function ProductsPage() {
         sizedByProdWh.set(key, (sizedByProdWh.get(key) || 0) + q);
       });
       const unallocatedByProductId: Record<string, number> = {};
+      const stockByProductWh: Record<string, Record<string, number>> = {};
       (balances || []).forEach((b: any) => {
         if (!activeWhIds.has(b.warehouse_id)) return;
+        if (!stockByProductWh[b.product_id]) stockByProductWh[b.product_id] = {};
+        stockByProductWh[b.product_id][b.warehouse_id] = Number(b.balance || 0);
         const sized = sizedByProdWh.get(`${b.warehouse_id}::${b.product_id}`) || 0;
         const diff = Number((Number(b.balance || 0) - sized).toFixed(3));
         if (diff !== 0) {
           unallocatedByProductId[b.product_id] = Number(((unallocatedByProductId[b.product_id] || 0) + diff).toFixed(3));
         }
+      });
+      const userNameById: Record<string, string> = {};
+      (profs || []).forEach((pr: any) => {
+        if (pr.id) userNameById[pr.id] = pr.full_name || "مستخدم";
       });
       return {
         products: prods || [],
@@ -96,16 +107,23 @@ export default function ProductsPage() {
         priceHistory: hist || [],
         sizeBalanceById,
         unallocatedByProductId,
+        stockByProductWh,
+        userNameById,
       };
     },
   });
 
-  const { products, categories, units, brands, sizes, warehouses, priceHistory, sizeBalanceById, unallocatedByProductId } = data;
+  const { products, categories, units, brands, sizes, warehouses, priceHistory, sizeBalanceById, unallocatedByProductId, stockByProductWh, userNameById } = data;
 
   const [priceModalProduct, setPriceModalProduct] = useState<any>(null);
   const [priceType, setPriceType] = useState<"SALE_PRICE" | "WHOLESALE_PRICE" | "VIP_PRICE" | "REPLACEMENT_COST">("SALE_PRICE");
   const [newPriceVal, setNewPriceVal] = useState(0);
+  const [priceExpectedOld, setPriceExpectedOld] = useState<number>(0);
+  const [priceExpectedUpdatedAt, setPriceExpectedUpdatedAt] = useState<string | undefined>(undefined);
+  const [priceModalError, setPriceModalError] = useState("");
+  const [priceModalBusy, setPriceModalBusy] = useState(false);
   const [priceReason, setPriceReason] = useState("تحديث أسعار السوق اليومي");
+  const [pageBanner, setPageBanner] = useState<{ type: "success" | "error"; message: string } | null>(null);
 
   const [showAddProduct, setShowAddProduct] = useState(false);
   const [taxModalProduct, setTaxModalProduct] = useState<any>(null);
@@ -183,17 +201,57 @@ export default function ProductsPage() {
             </h1>
             <p className="text-xs text-muted mt-1">تحديث الأسعار اليومية وسجل تغييرات الأسعار مع مواصفات الحديد والأسمنت</p>
           </div>
-          {canAddProducts && <Button disabled={!organizationId} onClick={() => {
-            const defaultCat = categories?.[0]?.id || "";
-            setAddProductError("");
-            setAddProductFieldErrors({});
-            setNewProd(createInitialNewProduct(defaultCat, defaultUnitForCategory(defaultCat)));
-            setShowAddProduct(true);
-          }}>
-            <PlusCircle className="w-4 h-4" />
-            <span>إضافة صنف جديد</span>
-          </Button>}
+          <div className="flex flex-wrap items-center gap-2">
+            <Button
+              variant="outline"
+              disabled={loading || filtered.length === 0}
+              onClick={() => {
+                const exportRows = filtered.map((p) => {
+                  const row: Record<string, any> = {
+                    "كود الصنف": p.code,
+                    "اسم الصنف": p.name_ar,
+                    "التصنيف": p.category?.name_ar || "-",
+                    "الوحدة": p.unit?.name_ar || "-",
+                    "سعر القطاعي": Number(p.current_sale_price || 0),
+                    "سعر الجملة": Number(p.wholesale_price || p.current_sale_price || 0),
+                    "سعر VIP": Number(p.vip_price || p.current_sale_price || 0),
+                    "تكلفة التوريد": Number(p.replacement_cost || 0),
+                  };
+                  warehouses.forEach((w) => {
+                    row[`رصيد ${w.name_ar}`] = Number(stockByProductWh[p.id]?.[w.id] || 0);
+                  });
+                  row["الحالة"] = p.is_active === false ? "موقوف" : "نشط";
+                  return row;
+                });
+                const wb = XLSX.utils.book_new();
+                const ws = XLSX.utils.json_to_sheet(exportRows);
+                XLSX.utils.book_append_sheet(wb, ws, "دليل الأصناف");
+                XLSX.writeFile(wb, `دليل_الأصناف_${new Date().toISOString().slice(0, 10)}.xlsx`);
+                setPageBanner({ type: "success", message: `تم تصدير ${exportRows.length} صنف إلى ملف Excel بنجاح.` });
+              }}
+            >
+              <Download className="w-4 h-4" />
+              <span>تصدير Excel</span>
+            </Button>
+            {canAddProducts && <Button disabled={!organizationId} onClick={() => {
+              const defaultCat = categories?.[0]?.id || "";
+              setAddProductError("");
+              setAddProductFieldErrors({});
+              setNewProd(createInitialNewProduct(defaultCat, defaultUnitForCategory(defaultCat)));
+              setShowAddProduct(true);
+            }}>
+              <PlusCircle className="w-4 h-4" />
+              <span>إضافة صنف جديد</span>
+            </Button>}
+          </div>
         </div>
+
+        {pageBanner && (
+          <div role={pageBanner.type === "error" ? "alert" : "status"} className={`rounded-lg border px-4 py-3 text-xs font-bold flex items-center justify-between ${pageBanner.type === "error" ? "border-rose-200 bg-rose-50 text-rose-800" : "border-emerald-200 bg-emerald-50 text-emerald-800"}`}>
+            <span>{pageBanner.message}</span>
+            <button type="button" onClick={() => setPageBanner(null)} aria-label="إغلاق"><X className="w-4 h-4" /></button>
+          </div>
+        )}
 
         <div className="flex flex-col gap-3 sm:flex-row sm:items-center">
           <div className="relative max-w-md flex-1">
@@ -228,6 +286,8 @@ export default function ProductsPage() {
         <div className="space-y-3 md:hidden" aria-label="قائمة الأصناف على الهاتف">
           {loading ? (
             <div className="rounded-card border border-border bg-surface p-6 text-center text-xs text-muted">جاري التحميل...</div>
+          ) : filtered.length === 0 ? (
+            <div className="rounded-card border border-border bg-surface p-8 text-center text-xs font-bold text-muted">لا توجد أصناف مطابقة للبحث أو التصفية.</div>
           ) : filtered.map((p) => (
             <article key={p.id} className="rounded-card border border-border bg-surface p-4 shadow-card">
               <div className="flex items-start justify-between gap-3">
@@ -236,11 +296,25 @@ export default function ProductsPage() {
                   <p className="mt-1 text-[11px] text-muted">{p.code} · {p.category?.name_ar || "-"}</p>
                 </div>
                 <div className="flex shrink-0 items-center gap-1">
-                  {canEditPrices && <Button size="sm" variant="soft" className="h-8 w-8 px-0" title={`تحديث سعر ${p.name_ar}`} aria-label={`تحديث سعر ${p.name_ar}`} onClick={() => { setPriceModalProduct(p); setPriceType("SALE_PRICE"); setNewPriceVal(Number(p.current_sale_price)); }}><Edit3 className="h-4 w-4" /></Button>}
+                  {canEditPrices && <Button size="sm" variant="soft" className="h-8 w-8 px-0" title={`تحديث سعر ${p.name_ar}`} aria-label={`تحديث سعر ${p.name_ar}`} onClick={() => { setPriceModalProduct(p); setPriceType("SALE_PRICE"); setNewPriceVal(Number(p.current_sale_price)); setPriceExpectedOld(Number(p.current_sale_price)); setPriceExpectedUpdatedAt(p.updated_at); setPriceModalError(""); }}><Edit3 className="h-4 w-4" /></Button>}
                   {canEditPrices && <Button size="sm" variant="outline" className="h-8 w-8 px-0" title={`ضريبة ${p.name_ar}`} aria-label={`ضريبة ${p.name_ar}`} onClick={() => { setTaxModalProduct(p); setTaxForm({ vat_exempt: Boolean(p.vat_exempt), vat_rate_override: p.vat_rate_override == null ? "" : String(p.vat_rate_override) }); }}><Percent className="h-4 w-4" /></Button>}
                   {canDeactivateProducts && p.is_active !== false && <Button size="sm" variant="destructive" className="h-8 w-8 px-0" title={`إيقاف ${p.name_ar}`} aria-label={`إيقاف ${p.name_ar}`} onClick={async () => { if (!confirm(`إيقاف الصنف ${p.name_ar}؟ ستبقى الفواتير والحركات السابقة محفوظة.`)) return; try { const result = await deactivateProductAction(p.id); await refresh(true); alert(result.message || "تم إيقاف الصنف بنجاح مع الاحتفاظ بسجله التاريخي."); } catch (error) { alert(error instanceof Error ? error.message : "تعذر إيقاف الصنف."); } }}><PowerOff className="h-4 w-4" /></Button>}
                   {canDeactivateProducts && p.is_active === false && <Button size="sm" variant="soft" className="h-8 w-8 px-0 text-emerald-700" title={`تفعيل ${p.name_ar}`} aria-label={`تفعيل ${p.name_ar}`} onClick={async () => { if (!confirm(`تفعيل الصنف ${p.name_ar}؟`)) return; try { const result = await reactivateProductAction(p.id); await refresh(true); alert(result.message || "تم تفعيل الصنف بنجاح."); } catch (error) { alert(error instanceof Error ? error.message : "تعذر تفعيل الصنف."); } }}><RotateCcw className="h-4 w-4" /></Button>}
-                  {canDeactivateProducts && <Button size="sm" variant="destructive" className="h-8 w-8 px-0" title={`حذف ${p.name_ar}`} aria-label={`حذف ${p.name_ar}`} onClick={async () => { if (!confirm(`حذف الصنف ${p.name_ar}؟ إذا ارتبط بفواتير أو مشتريات سيرفض النظام الحذف.`)) return; const res = await deleteProductAction(p.id); await refresh(true); alert(res.success ? (res.message || "تم حذف الصنف بنجاح.") : res.message); }}><Trash2 className="h-4 w-4" /></Button>}
+                  {canDeactivateProducts && <Button size="sm" variant="destructive" className="h-8 w-8 px-0" title={`حذف ${p.name_ar}`} aria-label={`حذف ${p.name_ar}`} onClick={async () => {
+                    const rel = await getProductRelationsSummaryAction(p.id);
+                    if (rel.success && rel.reasons.length > 0) {
+                      const msg = `لا يمكن حذف الصنف «${p.name_ar}» لارتباطه بـ:\n• ${rel.reasons.join("\n• ")}\nيمكنك إيقاف الصنف بدلاً من الحذف.`;
+                      setPageBanner({ type: "error", message: msg });
+                      alert(msg);
+                      return;
+                    }
+                    if (!confirm(`هل أنت متأكد من حذف الصنف «${p.name_ar}» نهائياً؟ لا توجد له أرصدة أو حركات مرتبطة.`)) return;
+                    const res = await deleteProductAction(p.id);
+                    await refresh(true);
+                    const outMsg = res.success ? (res.message || "تم حذف الصنف بنجاح.") : res.message;
+                    setPageBanner({ type: res.success ? "success" : "error", message: outMsg });
+                    alert(outMsg);
+                  }}><Trash2 className="h-4 w-4" /></Button>}
                 </div>
               </div>
               <dl className="mt-3 grid grid-cols-2 gap-2 text-xs">
@@ -268,6 +342,8 @@ export default function ProductsPage() {
             <tbody className="divide-y divide-border/70">
               {loading ? (
                 <tr><td colSpan={7} className="p-8 text-center text-muted">جاري التحميل...</td></tr>
+              ) : filtered.length === 0 ? (
+                <tr><td colSpan={7} className="p-8 text-center font-bold text-muted">لا توجد أصناف مطابقة للبحث أو التصفية.</td></tr>
               ) : filtered.map((p) => {
                 const pSizes = sizes.filter((s) => s.product_id === p.id && s.is_active !== false);
                 return (
@@ -315,6 +391,9 @@ export default function ProductsPage() {
                         setPriceModalProduct(p);
                         setPriceType("SALE_PRICE");
                         setNewPriceVal(Number(p.current_sale_price));
+                        setPriceExpectedOld(Number(p.current_sale_price));
+                        setPriceExpectedUpdatedAt(p.updated_at);
+                        setPriceModalError("");
                       }}
                     >
                       <Edit3 className="w-3.5 h-3.5" aria-hidden="true" />
@@ -410,10 +489,19 @@ export default function ProductsPage() {
                         title={`حذف ${p.name_ar}`}
                         aria-label={`حذف ${p.name_ar}`}
                         onClick={async () => {
-                          if (!confirm(`حذف الصنف ${p.name_ar}؟ إذا ارتبط بفواتير أو مشتريات سيرفض النظام الحذف.`)) return;
+                          const rel = await getProductRelationsSummaryAction(p.id);
+                          if (rel.success && rel.reasons.length > 0) {
+                            const msg = `لا يمكن حذف الصنف «${p.name_ar}» لارتباطه بـ:\n• ${rel.reasons.join("\n• ")}\nيمكنك إيقاف الصنف بدلاً من الحذف.`;
+                            setPageBanner({ type: "error", message: msg });
+                            alert(msg);
+                            return;
+                          }
+                          if (!confirm(`هل أنت متأكد من حذف الصنف «${p.name_ar}» نهائياً؟ لا توجد له أرصدة أو حركات مرتبطة.`)) return;
                           const res = await deleteProductAction(p.id);
                           await refresh(true);
-                          alert(res.success ? (res.message || "تم حذف الصنف بنجاح.") : res.message);
+                          const outMsg = res.success ? (res.message || "تم حذف الصنف بنجاح.") : res.message;
+                          setPageBanner({ type: res.success ? "success" : "error", message: outMsg });
+                          alert(outMsg);
                         }}
                       >
                         <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
@@ -440,7 +528,7 @@ export default function ProductsPage() {
             ) : priceHistory.map((h) => (
               <div key={h.id} className="flex flex-wrap justify-between p-2.5 bg-gray-50 rounded-lg border">
                 <span className="font-bold">{h.product?.name_ar} ({h.price_type})</span>
-                <span>من <strong>{formatCurrency(Number(h.old_price))}</strong> إلى <strong className="text-brand">{formatCurrency(Number(h.new_price))}</strong> — {h.reason}</span>
+                <span>من <strong>{formatCurrency(Number(h.old_price))}</strong> إلى <strong className="text-brand">{formatCurrency(Number(h.new_price))}</strong> — {h.reason} <span className="text-muted">({userNameById[h.changed_by] || "مستخدم"})</span></span>
                 <span className="text-muted">{formatDate(h.effective_at)}</span>
               </div>
             ))}
@@ -455,57 +543,30 @@ export default function ProductsPage() {
             onSubmit={async (e) => {
               e.preventDefault();
               const targetProduct = priceModalProduct;
-              const submittedType = priceType;
-              const submittedPrice = newPriceVal;
-              const submittedReason = priceReason;
-
-              const fieldMap: Record<typeof submittedType, string> = {
-                SALE_PRICE: "current_sale_price",
-                WHOLESALE_PRICE: "wholesale_price",
-                VIP_PRICE: "vip_price",
-                REPLACEMENT_COST: "replacement_cost",
-              };
-              const fieldKey = fieldMap[submittedType];
-              const oldPrice = Number(targetProduct[fieldKey] || 0);
-
-              // Optimistic update: close modal and reflect price + history immediately
-              setPriceModalProduct(null);
-              mutate((prev) => ({
-                ...prev,
-                products: prev.products.map((p) =>
-                  p.id === targetProduct.id ? { ...p, [fieldKey]: submittedPrice } : p
-                ),
-                priceHistory: [
-                  {
-                    id: `temp-${Date.now()}`,
-                    product_id: targetProduct.id,
-                    product: { name_ar: targetProduct.name_ar },
-                    price_type: submittedType,
-                    old_price: oldPrice,
-                    new_price: submittedPrice,
-                    reason: submittedReason,
-                    effective_at: new Date().toISOString(),
-                  },
-                  ...prev.priceHistory,
-                ].slice(0, 20),
-              }));
-
+              setPriceModalBusy(true);
+              setPriceModalError("");
               try {
                 const res = await updateProductPriceAction({
                   productId: targetProduct.id,
-                  priceType: submittedType,
-                  newPrice: submittedPrice,
-                  reason: submittedReason,
+                  priceType,
+                  newPrice: newPriceVal,
+                  reason: priceReason,
+                  expectedOldPrice: priceExpectedOld,
+                  expectedUpdatedAt: priceExpectedUpdatedAt,
                 });
                 if (!res.success) {
-                  void refresh(true);
-                  alert(res.message);
+                  setPriceModalError(res.message);
                   return;
                 }
-                void refresh(true);
+                setPriceModalProduct(null);
+                const okMsg = res.message || `تم تحديث سعر «${targetProduct.name_ar}» بنجاح.`;
+                setPageBanner({ type: "success", message: okMsg });
+                alert(okMsg);
+                await refresh(true);
               } catch (err) {
-                void refresh(true);
-                alert(err instanceof Error ? err.message : "تعذر تحديث السعر");
+                setPriceModalError(err instanceof Error ? err.message : "تعذر تحديث السعر");
+              } finally {
+                setPriceModalBusy(false);
               }
             }}
             className="bg-white rounded-2xl p-6 max-w-md w-full space-y-3 text-xs"
@@ -514,9 +575,26 @@ export default function ProductsPage() {
               <h3 className="font-extrabold text-base">تحديث سعر: {priceModalProduct.name_ar}</h3>
               <button type="button" onClick={() => setPriceModalProduct(null)}><X className="w-5 h-5" /></button>
             </div>
+            {priceModalError && <p role="alert" className="rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 font-bold text-rose-800">{priceModalError}</p>}
             <div>
               <label className="block font-bold mb-1">الشريحة</label>
-              <select value={priceType} onChange={(e) => setPriceType(e.target.value as any)} className="w-full h-9 px-2 border rounded-lg font-bold">
+              <select
+                value={priceType}
+                onChange={(e) => {
+                  const nextType = e.target.value as typeof priceType;
+                  setPriceType(nextType);
+                  const fieldMap: Record<typeof nextType, string> = {
+                    SALE_PRICE: "current_sale_price",
+                    WHOLESALE_PRICE: "wholesale_price",
+                    VIP_PRICE: "vip_price",
+                    REPLACEMENT_COST: "replacement_cost",
+                  };
+                  const loadedVal = Number(priceModalProduct[fieldMap[nextType]] || 0);
+                  setNewPriceVal(loadedVal);
+                  setPriceExpectedOld(loadedVal);
+                }}
+                className="w-full h-9 px-2 border rounded-lg font-bold"
+              >
                 <option value="SALE_PRICE">سعر البيع القطاعي</option>
                 <option value="WHOLESALE_PRICE">سعر الجملة / المقاول</option>
                 <option value="VIP_PRICE">سعر كبار العملاء VIP</option>
@@ -533,7 +611,7 @@ export default function ProductsPage() {
             </div>
             <div className="flex justify-end gap-2 pt-2">
               <Button type="button" variant="outline" onClick={() => setPriceModalProduct(null)}>إلغاء</Button>
-              <Button type="submit">حفظ السعر</Button>
+              <Button type="submit" disabled={priceModalBusy}>{priceModalBusy ? "جارٍ الحفظ..." : "حفظ السعر"}</Button>
             </div>
           </form>
         </div>

@@ -89,8 +89,9 @@ export default function InventoryPage() {
   const [adjProduct, setAdjProduct] = useState("");
   const [adjSizeId, setAdjSizeId] = useState("");
   const [adjType, setAdjType] = useState<"ADD" | "SUB">("ADD");
-  const [adjQty, setAdjQty] = useState(1);
+  const [adjQty, setAdjQty] = useState<string>("");
   const [adjReason, setAdjReason] = useState("");
+  const [adjConfirmOpen, setAdjConfirmOpen] = useState(false);
   const [adjustFieldErrors, setAdjustFieldErrors] = useState<StockAdjustmentFieldErrors>({});
   const [busy, setBusy] = useState(false);
   const [actionError, setActionError] = useState("");
@@ -106,7 +107,8 @@ export default function InventoryPage() {
     if (!silent) setLoading(true);
     const supabase = createClient();
 
-    const [{ data: allWhs }, { data: prods }, { data: units }, { data: balances }, { data: resData }, { data: szs }, { data: sizeMovs }] =
+    const { data: { user } } = await supabase.auth.getUser();
+    const [{ data: allWhs }, { data: prods }, { data: units }, { data: balances }, { data: resData }, { data: szs }, { data: sizeMovs }, { data: whAccessRows }] =
       await Promise.all([
         supabase.from("warehouses").select("*").order("name_ar"),
         supabase.from("products").select("*").eq("is_active", true).order("name_ar"),
@@ -118,11 +120,21 @@ export default function InventoryPage() {
           .in("status", ["RESERVED", "PARTIAL_DELIVERY"]),
         supabase.from("product_sizes").select("id,product_id,size_label,stock_qty,is_active").eq("is_active", true).order("sort_order").order("size_label"),
         supabase.from("stock_movements").select("warehouse_id,product_id,product_size_id,quantity").not("product_size_id", "is", null),
+        user
+          ? supabase.from("user_warehouse_access").select("warehouse_id").eq("user_id", user.id)
+          : Promise.resolve({ data: [] as any[] }),
       ]);
 
-    const branchScopedAllWhs = activeBranchId && (allWhs || []).some((w: any) => Boolean(w.branch_id))
-      ? (allWhs || []).filter((w: any) => w.branch_id === activeBranchId)
+    const roleUpper = String(userAccess?.roleCode || "").toUpperCase();
+    const isGlobalRole = roleUpper === "ADMIN" || roleUpper === "GENERAL_MANAGER";
+    const assignedWhIds = new Set((whAccessRows || []).map((r: any) => r.warehouse_id));
+    const accessScopedAllWhs = !isGlobalRole && assignedWhIds.size > 0
+      ? (allWhs || []).filter((w: any) => assignedWhIds.has(w.id))
       : (allWhs || []);
+
+    const branchScopedAllWhs = activeBranchId && accessScopedAllWhs.some((w: any) => Boolean(w.branch_id))
+      ? accessScopedAllWhs.filter((w: any) => w.branch_id === activeBranchId)
+      : accessScopedAllWhs;
     const whs = branchScopedAllWhs.filter((warehouse: any) => warehouse.is_active);
     setAllWarehouses(branchScopedAllWhs);
     setWarehouses(whs);
@@ -133,16 +145,13 @@ export default function InventoryPage() {
     setRawReservations(resData || []);
     if (whs?.[0]) {
       setTrSourceWh((prev) => (whs.some((w: any) => w.id === prev) ? prev : whs[0].id));
-      setAdjWh((prev) => (whs.some((w: any) => w.id === prev) ? prev : whs[0].id));
     } else {
       setTrSourceWh("");
-      setAdjWh("");
     }
     if (whs?.[1]) setTrTargetWh((prev) => (whs.some((w: any) => w.id === prev) ? prev : whs[1].id));
     else setTrTargetWh("");
     if (prods?.[0]) {
       setTrProduct((prev) => prev || prods[0].id);
-      setAdjProduct((prev) => prev || prods[0].id);
     }
 
     const unitMap = new Map((units || []).map((u: any) => [u.id, u]));
@@ -333,7 +342,7 @@ export default function InventoryPage() {
               <ArrowRightLeft className="w-4 h-4" />
               <span>تحويل بين المخازن / للتوالف</span>
             </Button>}
-            {canAdjustStock && <Button className="w-full sm:w-auto" variant="default" onClick={() => { setActionError(""); setAdjustFieldErrors({}); setAdjQty(1); setAdjReason(""); setAdjSizeId(""); setShowAdjust(true); }}>
+            {canAdjustStock && <Button className="w-full sm:w-auto" variant="default" onClick={() => { setActionError(""); setAdjustFieldErrors({}); setAdjWh(""); setAdjProduct(""); setAdjType("ADD"); setAdjQty(""); setAdjReason(""); setAdjSizeId(""); setAdjConfirmOpen(false); setShowAdjust(true); }}>
               <SlidersHorizontal className="w-4 h-4" />
               <span>تسوية جردية</span>
             </Button>}
@@ -668,10 +677,21 @@ export default function InventoryPage() {
                             title={warehouse.is_active ? "حذف / أرشفة" : "إعادة تفعيل"}
                             disabled={warehouseBusy}
                             onClick={async () => {
-                              const message = warehouse.is_active
-                                ? `سيتم حذف «${warehouse.name_ar}» من المخازن المستخدمة وأرشفته مع الاحتفاظ بسجلاته. يمكنك إعادة تفعيله لاحقًا. متابعة؟`
-                                : `إعادة تفعيل المخزن «${warehouse.name_ar}»؟`;
-                              if (!window.confirm(message)) return;
+                              if (warehouse.is_active) {
+                                const whRows = rows.filter((r) => r.warehouseId === warehouse.id && r.physicalQty !== 0);
+                                const itemCount = whRows.length;
+                                const totalWhValue = whRows.reduce((s, r) => s + Math.max(0, r.physicalQty) * r.replacementCost, 0);
+                                if (itemCount > 0) {
+                                  const firstMsg = `تحذير: المخزن «${warehouse.name_ar}» يحتوي على ${itemCount} صنف بإجمالي قيمة ${formatCurrency(totalWhValue)}.\nسيبقى المخزون مرتبطاً بهذا المخزن المؤرشف ولن يظهر في البيع/الاستلام حتى يتم تحويله لمخزن نشط أو إعادة تفعيل المخزن.\n\nهل تريد المتابعة؟`;
+                                  if (!window.confirm(firstMsg)) return;
+                                  const secondMsg = `تأكيد نهائي لأرشفة «${warehouse.name_ar}»:\nالمخزون الحالي (${itemCount} صنف — ${formatCurrency(totalWhValue)}) سيظل محفوظاً داخل المخزن المؤرشف ويمكنك إعادة تفعيله لاحقاً. هل تؤكد الأرشفة؟`;
+                                  if (!window.confirm(secondMsg)) return;
+                                } else {
+                                  if (!window.confirm(`سيتم حذف «${warehouse.name_ar}» من المخازن المستخدمة وأرشفته مع الاحتفاظ بسجلاته. يمكنك إعادة تفعيله لاحقًا. متابعة؟`)) return;
+                                }
+                              } else {
+                                if (!window.confirm(`إعادة تفعيل المخزن «${warehouse.name_ar}»؟`)) return;
+                              }
                               setWarehouseBusy(true);
                               setWarehouseError("");
                               setWarehouseSuccess("");
@@ -813,84 +833,127 @@ export default function InventoryPage() {
       {showAdjust && (() => {
         const adjUnit = getProductUnitInfo(adjProduct);
         const adjProductSizes = productSizes.filter((s) => s.product_id === adjProduct);
+        const parsedQty = Number(adjQty);
+        const currentBal = adjWh && adjProduct
+          ? Number(rawBalances.find((b: any) => b.warehouse_id === adjWh && b.product_id === adjProduct)?.balance || 0)
+          : 0;
+        const unitCost = Number(adjUnit.prod?.replacement_cost || 0);
+        const afterBal = Number((adjType === "ADD" ? currentBal + (Number.isFinite(parsedQty) ? parsedQty : 0) : currentBal - (Number.isFinite(parsedQty) ? parsedQty : 0)).toFixed(3));
+        const selectedWhName = warehouses.find((w) => w.id === adjWh)?.name_ar || "";
+        const selectedProdName = products.find((p) => p.id === adjProduct)?.name_ar || "";
+
+        const handleValidateOrSubmit = async (e: React.FormEvent) => {
+          e.preventDefault();
+          setActionError("");
+          setActionSuccess("");
+          const nextErrors: StockAdjustmentFieldErrors = {};
+          if (!adjWh) nextErrors.warehouse_id = "يجب اختيار المخزن.";
+          if (!adjProduct) nextErrors.product_id = "يجب اختيار الصنف.";
+          if (!adjQty || !Number.isFinite(parsedQty) || parsedQty <= 0) nextErrors.quantity = "يجب إدخال كمية أكبر من الصفر.";
+          if (adjReason.trim().length < 3) nextErrors.reason = "سبب التسوية الجردية مطلوب (3 أحرف على الأقل).";
+          if (Object.keys(nextErrors).length > 0) {
+            setAdjustFieldErrors(nextErrors);
+            setActionError("يرجى استكمال كافة البيانات المطلوبة للتسوية الجردية.");
+            return;
+          }
+          setAdjustFieldErrors({});
+
+          if (!adjConfirmOpen) {
+            setAdjConfirmOpen(true);
+            return;
+          }
+
+          setBusy(true);
+          try {
+            const result = await createStockAdjustmentAction({
+              organization_id: organizationId,
+              warehouse_id: adjWh,
+              product_id: adjProduct,
+              product_size_id: adjSizeId || null,
+              adjustment_type: adjType,
+              quantity: parsedQty,
+              reason: adjReason.trim(),
+            });
+            if (!result.success) {
+              setActionError(result.message);
+              setAdjustFieldErrors(result.fieldErrors || {});
+              setAdjConfirmOpen(false);
+              return;
+            }
+            setShowAdjust(false);
+            setAdjConfirmOpen(false);
+            setAdjWh("");
+            setAdjProduct("");
+            setAdjQty("");
+            setAdjReason("");
+            setAdjSizeId("");
+            setActionSuccess(result.message || `تمت التسوية بنجاح: ${result.baseQuantity} ${adjUnit.unitName}. الرصيد بعد التسوية: ${result.balanceAfter}.`);
+            await loadInventory();
+          } catch (err) {
+            setActionError(err instanceof Error && /[\u0600-\u06FF]/.test(err.message)
+              ? err.message
+              : "تعذر تنفيذ التسوية الجردية؛ لم يتم تأكيد حفظها.");
+            setAdjConfirmOpen(false);
+          } finally {
+            setBusy(false);
+          }
+        };
+
         return (
         <div className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4">
           <form
             noValidate
-            onSubmit={async (e) => {
-              e.preventDefault();
-              setActionError("");
-              setActionSuccess("");
-              setAdjustFieldErrors({});
-              if (adjReason.trim().length < 3) {
-                setAdjustFieldErrors({ reason: "سبب التسوية الجردية مطلوب (3 أحرف على الأقل)." });
-                setActionError("يرجى إدخال سبب التسوية الجردية قبل الحفظ.");
-                return;
-              }
-              setBusy(true);
-              try {
-                const result = await createStockAdjustmentAction({
-                  organization_id: organizationId,
-                  warehouse_id: adjWh,
-                  product_id: adjProduct,
-                  product_size_id: adjSizeId || null,
-                  adjustment_type: adjType,
-                  quantity: adjQty,
-                  reason: adjReason,
-                });
-                if (!result.success) {
-                  setActionError(result.message);
-                  setAdjustFieldErrors(result.fieldErrors || {});
-                  return;
-                }
-                setShowAdjust(false);
-                setAdjQty(1);
-                setAdjReason("");
-                setAdjSizeId("");
-                setActionSuccess(result.message || `تمت التسوية بنجاح: ${result.baseQuantity} ${adjUnit.unitName}. الرصيد بعد التسوية: ${result.balanceAfter}.`);
-                await loadInventory();
-              } catch (err) {
-                setActionError(err instanceof Error && /[\u0600-\u06FF]/.test(err.message)
-                  ? err.message
-                  : "تعذر تنفيذ التسوية الجردية؛ لم يتم تأكيد حفظها.");
-              } finally {
-                setBusy(false);
-              }
-            }}
+            onSubmit={handleValidateOrSubmit}
             className="bg-white rounded-2xl p-6 max-w-md w-full space-y-3 text-xs"
           >
             <div className="flex justify-between items-center border-b pb-2">
               <h3 className="font-extrabold text-base">تسوية جردية (زيادة أو عجز)</h3>
-              <button type="button" onClick={() => setShowAdjust(false)}><X className="w-5 h-5" /></button>
+              <button type="button" onClick={() => { setShowAdjust(false); setAdjConfirmOpen(false); }}><X className="w-5 h-5" /></button>
             </div>
             {actionError && <p role="alert" className="rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 font-bold text-rose-800">{actionError}</p>}
             <div>
-              <label htmlFor="adjust-stock-warehouse" className="block font-bold mb-1">المخزن</label>
-              <select id="adjust-stock-warehouse" value={adjWh} onChange={(e) => setAdjWh(e.target.value)} aria-invalid={!!adjustFieldErrors.warehouse_id} aria-describedby={adjustFieldErrors.warehouse_id ? "adjust-stock-warehouse-error" : undefined} className="w-full h-9 px-2 border rounded-lg font-bold">
+              <label htmlFor="adjust-stock-warehouse" className="block font-bold mb-1">المخزن *</label>
+              <select
+                id="adjust-stock-warehouse"
+                value={adjWh}
+                onChange={(e) => { setAdjWh(e.target.value); setAdjConfirmOpen(false); if (adjustFieldErrors.warehouse_id) setAdjustFieldErrors((prev) => ({ ...prev, warehouse_id: undefined })); }}
+                aria-invalid={!!adjustFieldErrors.warehouse_id}
+                aria-describedby={adjustFieldErrors.warehouse_id ? "adjust-stock-warehouse-error" : undefined}
+                className={`w-full h-9 px-2 border rounded-lg font-bold ${adjustFieldErrors.warehouse_id ? "border-rose-500 bg-rose-50/40" : ""}`}
+              >
+                <option value="">اختر المخزن...</option>
                 {warehouses.map((w) => <option key={w.id} value={w.id}>{w.name_ar}</option>)}
               </select>
-              {adjustFieldErrors.warehouse_id && <p id="adjust-stock-warehouse-error" className="mt-1 text-rose-700">{adjustFieldErrors.warehouse_id}</p>}
+              {adjustFieldErrors.warehouse_id && <p id="adjust-stock-warehouse-error" className="mt-1 font-bold text-rose-700">{adjustFieldErrors.warehouse_id}</p>}
             </div>
             <div>
-              <label htmlFor="adjust-stock-product" className="block font-bold mb-1">الصنف</label>
-              <select id="adjust-stock-product" value={adjProduct} onChange={(e) => { setAdjProduct(e.target.value); setAdjSizeId(""); }} aria-invalid={!!adjustFieldErrors.product_id} aria-describedby={adjustFieldErrors.product_id ? "adjust-stock-product-error" : undefined} className="w-full h-9 px-2 border rounded-lg font-bold">
+              <label htmlFor="adjust-stock-product" className="block font-bold mb-1">الصنف *</label>
+              <select
+                id="adjust-stock-product"
+                value={adjProduct}
+                onChange={(e) => { setAdjProduct(e.target.value); setAdjSizeId(""); setAdjConfirmOpen(false); if (adjustFieldErrors.product_id) setAdjustFieldErrors((prev) => ({ ...prev, product_id: undefined })); }}
+                aria-invalid={!!adjustFieldErrors.product_id}
+                aria-describedby={adjustFieldErrors.product_id ? "adjust-stock-product-error" : undefined}
+                className={`w-full h-9 px-2 border rounded-lg font-bold ${adjustFieldErrors.product_id ? "border-rose-500 bg-rose-50/40" : ""}`}
+              >
+                <option value="">اختر الصنف...</option>
                 {products.map((p) => <option key={p.id} value={p.id}>{p.name_ar}</option>)}
               </select>
-              {adjustFieldErrors.product_id && <p id="adjust-stock-product-error" className="mt-1 text-rose-700">{adjustFieldErrors.product_id}</p>}
+              {adjustFieldErrors.product_id && <p id="adjust-stock-product-error" className="mt-1 font-bold text-rose-700">{adjustFieldErrors.product_id}</p>}
             </div>
-            {adjProductSizes.length > 0 && (
+            {adjProduct && adjProductSizes.length > 0 && (
               <div>
                 <label className="block font-bold mb-1">المقاس (اختياري)</label>
-                <select value={adjSizeId} onChange={(e) => setAdjSizeId(e.target.value)} className="w-full h-9 px-2 border rounded-lg font-bold">
+                <select value={adjSizeId} onChange={(e) => { setAdjSizeId(e.target.value); setAdjConfirmOpen(false); }} className="w-full h-9 px-2 border rounded-lg font-bold">
                   <option value="">بدون تحديد مقاس</option>
-                  {adjProductSizes.map((s) => <option key={s.id} value={s.id}>{s.size_label} (الرصيد: {Number(s.stock_qty || 0)})</option>)}
+                  {adjProductSizes.map((s) => <option key={s.id} value={s.id}>{s.size_label}</option>)}
                 </select>
               </div>
             )}
             <div className="grid grid-cols-2 gap-2">
               <div>
                 <label htmlFor="adjust-stock-type" className="block font-bold mb-1">النوع</label>
-                <select id="adjust-stock-type" value={adjType} onChange={(e) => setAdjType(e.target.value as any)} aria-invalid={!!adjustFieldErrors.adjustment_type} aria-describedby={adjustFieldErrors.adjustment_type ? "adjust-stock-type-error" : undefined} className="w-full h-9 px-2 border rounded-lg font-bold">
+                <select id="adjust-stock-type" value={adjType} onChange={(e) => { setAdjType(e.target.value as any); setAdjConfirmOpen(false); }} aria-invalid={!!adjustFieldErrors.adjustment_type} aria-describedby={adjustFieldErrors.adjustment_type ? "adjust-stock-type-error" : undefined} className="w-full h-9 px-2 border rounded-lg font-bold">
                   <option value="ADD">إضافة رصيد (+)</option>
                   <option value="SUB">خصم عجز (-)</option>
                 </select>
@@ -898,21 +961,35 @@ export default function InventoryPage() {
               </div>
               <div>
                 <label htmlFor="adjust-stock-quantity" className="block font-bold mb-1">
-                  الكمية ({adjUnit.unitName})
+                  الكمية {adjProduct ? `(${adjUnit.unitName})` : ""} *
                 </label>
-                <div className={adjUnit.kgPerBaseUnit ? "grid grid-cols-2 gap-1.5" : ""}>
-                  <NumericInput id="adjust-stock-quantity" step="0.001" required value={adjQty} onChange={(e) => setAdjQty(Number(e.target.value))} aria-invalid={!!adjustFieldErrors.quantity} aria-describedby={adjustFieldErrors.quantity ? "adjust-stock-quantity-error" : undefined} className="w-full h-9 px-2 border rounded-lg font-bold" />
-                  {adjUnit.kgPerBaseUnit && (
+                <div className={adjProduct && adjUnit.kgPerBaseUnit ? "grid grid-cols-2 gap-1.5" : ""}>
+                  <NumericInput
+                    id="adjust-stock-quantity"
+                    step="0.001"
+                    required
+                    placeholder="أدخل الكمية"
+                    value={adjQty}
+                    onChange={(e) => { setAdjQty(e.target.value); setAdjConfirmOpen(false); if (adjustFieldErrors.quantity) setAdjustFieldErrors((prev) => ({ ...prev, quantity: undefined })); }}
+                    aria-invalid={!!adjustFieldErrors.quantity}
+                    aria-describedby={adjustFieldErrors.quantity ? "adjust-stock-quantity-error" : undefined}
+                    className={`w-full h-9 px-2 border rounded-lg font-bold ${adjustFieldErrors.quantity ? "border-rose-500 bg-rose-50/40" : ""}`}
+                  />
+                  {adjProduct && adjUnit.kgPerBaseUnit && (
                     <NumericInput
                       step="1"
                       placeholder="كجم"
-                      value={Number((adjQty * adjUnit.kgPerBaseUnit).toFixed(2))}
-                      onChange={(e) => setAdjQty(Number((Number(e.target.value) / adjUnit.kgPerBaseUnit!).toFixed(3)))}
+                      value={Number.isFinite(parsedQty) && parsedQty > 0 ? Number((parsedQty * adjUnit.kgPerBaseUnit).toFixed(2)) : ""}
+                      onChange={(e) => {
+                        const kg = Number(e.target.value);
+                        setAdjQty(Number.isFinite(kg) && kg > 0 ? String(Number((kg / adjUnit.kgPerBaseUnit!).toFixed(3))) : "");
+                        setAdjConfirmOpen(false);
+                      }}
                       className="w-full h-9 px-2 border rounded-lg font-bold text-brand-dark"
                     />
                   )}
                 </div>
-                {adjustFieldErrors.quantity && <p id="adjust-stock-quantity-error" className="mt-1 text-rose-700">{adjustFieldErrors.quantity}</p>}
+                {adjustFieldErrors.quantity && <p id="adjust-stock-quantity-error" className="mt-1 font-bold text-rose-700">{adjustFieldErrors.quantity}</p>}
               </div>
             </div>
             <div>
@@ -923,6 +1000,7 @@ export default function InventoryPage() {
                 value={adjReason}
                 onChange={(e) => {
                   setAdjReason(e.target.value);
+                  setAdjConfirmOpen(false);
                   if (adjustFieldErrors.reason) setAdjustFieldErrors((prev) => ({ ...prev, reason: undefined }));
                 }}
                 aria-invalid={!!adjustFieldErrors.reason}
@@ -932,9 +1010,23 @@ export default function InventoryPage() {
               />
               {adjustFieldErrors.reason && <p id="adjust-stock-reason-error" className="mt-1 text-rose-700 font-bold">{adjustFieldErrors.reason}</p>}
             </div>
+
+            {adjConfirmOpen && (
+              <div className="rounded-xl border border-amber-300 bg-amber-50 p-3 space-y-1 text-amber-950">
+                <strong className="block text-xs">تأكيد أثر التسوية الجردية قبل الترحيل:</strong>
+                <p>المخزن: <b>{selectedWhName}</b> — الصنف: <b>{selectedProdName}</b></p>
+                <p>الكمية: <b>{currentBal}</b> ← <b>{afterBal} {adjUnit.unitName}</b></p>
+                <p>القيمة التقديرية: <b>{formatCurrency(Math.max(0, currentBal) * unitCost)}</b> ← <b>{formatCurrency(Math.max(0, afterBal) * unitCost)}</b></p>
+              </div>
+            )}
+
             <div className="flex justify-end gap-2 pt-2">
-              <Button type="button" variant="outline" onClick={() => setShowAdjust(false)}>إلغاء</Button>
-              <Button type="submit" disabled={busy}>{busy ? "جاري الحفظ..." : "تسجيل التسوية"}</Button>
+              <Button type="button" variant="outline" onClick={() => { if (adjConfirmOpen) setAdjConfirmOpen(false); else setShowAdjust(false); }}>
+                {adjConfirmOpen ? "رجوع للتعديل" : "إلغاء"}
+              </Button>
+              <Button type="submit" disabled={busy}>
+                {busy ? "جاري الحفظ..." : adjConfirmOpen ? "تأكيد وترحيل التسوية" : "مراجعة وتأكيد التسوية"}
+              </Button>
             </div>
           </form>
         </div>

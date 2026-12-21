@@ -68,6 +68,7 @@ export default function ReservationQrViewPage() {
   const [cancelRefundMode, setCancelRefundMode] = useState<"CREDIT_CUSTOMER" | "REFUND_CASH" | "NONE">("CREDIT_CUSTOMER");
   const [cancelCashboxId, setCancelCashboxId] = useState("");
   const [cancelError, setCancelError] = useState("");
+  const [statusFeedback, setStatusFeedback] = useState<{ type: "success" | "error"; message: string } | null>(null);
 
   const loadReservation = async (silent = false, logScan = false) => {
     if (!silent) setLoading(true);
@@ -315,10 +316,10 @@ export default function ReservationQrViewPage() {
     <div className="min-h-screen bg-gray-100 p-2.5 sm:p-4 md:p-8 print:p-0 print:bg-white text-gray-900 overflow-x-clip">
       {/* Toolbar */}
       <div className="max-w-4xl mx-auto mb-4 sm:mb-6 flex flex-col sm:flex-row sm:flex-wrap sm:items-center justify-between gap-3 print:hidden bg-white p-3 sm:p-4 rounded-xl border border-gray-200 shadow-xs">
-        <Link href="/reservations" className="flex items-center gap-1.5 text-xs font-bold text-gray-600 hover:text-gray-900">
+        <button type="button" onClick={() => router.back()} className="flex items-center gap-1.5 text-xs font-bold text-gray-600 hover:text-gray-900">
           <ArrowRight className="w-4 h-4 shrink-0" />
           <span>العودة إلى الحجوزات</span>
-        </Link>
+        </button>
 
         <div className="flex flex-wrap items-center gap-2">
           <div className="flex bg-gray-100 p-1 rounded-lg text-xs font-semibold">
@@ -415,6 +416,11 @@ export default function ReservationQrViewPage() {
       </div>
 
       {/* Sheet */}
+      {statusFeedback && (
+        <div role={statusFeedback.type === "error" ? "alert" : "status"} className={`max-w-4xl mx-auto mb-4 rounded-xl border px-4 py-3 text-xs font-bold print:hidden ${statusFeedback.type === "error" ? "border-rose-200 bg-rose-50 text-rose-800" : "border-emerald-200 bg-emerald-50 text-emerald-800"}`}>
+          {statusFeedback.message}
+        </div>
+      )}
       <div className={`${printMode === "THERMAL" ? "max-w-[320px] p-4 text-[11px]" : "max-w-4xl p-4 sm:p-6 md:p-8"} mx-auto bg-white rounded-2xl border border-gray-200 shadow-lg print:border-none print:shadow-none`}>
         <div className="flex flex-col sm:flex-row sm:items-start justify-between border-b-2 border-nav pb-4 sm:pb-5 mb-4 sm:mb-5 gap-4">
           <div className="min-w-0">
@@ -589,6 +595,9 @@ export default function ReservationQrViewPage() {
               }
               setShowEditModal(false);
               await loadReservation();
+              const editMsg = `تم حفظ تعديل الحجز ${reservation.reservation_number} وتحديث الكميات المحجوزة بنجاح.`;
+              setStatusFeedback({ type: "success", message: editMsg });
+              alert(editMsg);
             }}
             className="bg-white rounded-2xl p-6 max-w-4xl w-full max-h-[90vh] overflow-y-auto space-y-4 text-xs shadow-2xl"
           >
@@ -744,6 +753,9 @@ export default function ReservationQrViewPage() {
               }
               setShowCancelModal(false);
               await loadReservation();
+              const cancelMsg = `تم إلغاء الحجز ${reservation.reservation_number} (الحالة الآن: ملغية) وتم تحرير الكميات المحجوزة للمتاح للبيع.`;
+              setStatusFeedback({ type: "success", message: cancelMsg });
+              alert(cancelMsg);
             }}
             className="bg-white rounded-2xl p-6 max-w-md w-full space-y-4 text-xs shadow-2xl"
           >

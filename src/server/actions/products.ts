@@ -12,6 +12,8 @@ const UpdatePriceSchema = z.object({
   priceType: z.enum(["SALE_PRICE", "REPLACEMENT_COST", "WHOLESALE_PRICE", "SUPER_WHOLESALE_PRICE", "VIP_PRICE"]),
   newPrice: z.number().min(0, "السعر لا يمكن أن يكون سالباً"),
   reason: z.string().min(3, "يجب تحديد سبب تغيير السعر (مثال: زيادة أسعار المصنع)"),
+  expectedOldPrice: z.number().optional(),
+  expectedUpdatedAt: z.string().optional(),
 });
 
 export type UpdatePriceInput = z.input<typeof UpdatePriceSchema>;
@@ -44,7 +46,7 @@ export async function updateProductPriceAction(
 
     const { data: product, error: fetchErr } = await supabase
       .from("products")
-      .select("id, code, name_ar, current_sale_price, replacement_cost, wholesale_price, super_wholesale_price, vip_price")
+      .select("id, code, name_ar, current_sale_price, replacement_cost, wholesale_price, super_wholesale_price, vip_price, updated_at")
       .eq("id", validated.productId)
       .eq("organization_id", profile.organization_id)
       .single();
@@ -79,6 +81,26 @@ export async function updateProductPriceAction(
         break;
     }
 
+    if (
+      validated.expectedOldPrice !== undefined &&
+      Math.abs(Number(oldPrice || 0) - Number(validated.expectedOldPrice)) > 0.001
+    ) {
+      return {
+        success: false,
+        message: "تم تعديل السعر من مستخدم آخر، أعد تحميل الصفحة ثم حاول مجدداً.",
+      };
+    }
+    if (
+      validated.expectedUpdatedAt &&
+      product.updated_at &&
+      product.updated_at !== validated.expectedUpdatedAt
+    ) {
+      return {
+        success: false,
+        message: "تم تعديل بيانات الصنف أو سعره من مستخدم آخر، أعد تحميل الصفحة ثم حاول مجدداً.",
+      };
+    }
+
     const { error: histErr } = await supabase.from("product_price_history").insert({
       product_id: validated.productId,
       price_type: validated.priceType,
@@ -93,22 +115,48 @@ export async function updateProductPriceAction(
       return { success: false, message: toArabicActionError(histErr, "فشل تسجيل سجل تغير السعر.") };
     }
 
-    const { error: updateErr } = await supabase
+    let updateQuery = supabase
       .from("products")
       .update(updateData)
       .eq("id", validated.productId)
       .eq("organization_id", profile.organization_id);
 
+    if (validated.expectedUpdatedAt) {
+      updateQuery = updateQuery.eq("updated_at", validated.expectedUpdatedAt);
+    }
+
+    const { data: updatedRow, error: updateErr } = await updateQuery.select("id").maybeSingle();
+
     if (updateErr) {
       return { success: false, message: toArabicActionError(updateErr, "فشل تحديث سعر الصنف.") };
     }
+    if (!updatedRow) {
+      return { success: false, message: "تم تعديل السعر من مستخدم آخر، أعد تحميل الصفحة." };
+    }
+
+    await supabase.from("audit_logs").insert({
+      organization_id: profile.organization_id,
+      user_id: profile.id,
+      action: "PRICE_CHANGE",
+      entity_name: "products",
+      entity_id: validated.productId,
+      old_values: { product_name: product.name_ar, price_type: validated.priceType, price: Number(oldPrice || 0) },
+      new_values: { product_name: product.name_ar, price_type: validated.priceType, price: validated.newPrice, reason: validated.reason },
+    });
 
     revalidatePath("/products");
     revalidatePath("/inventory");
     revalidatePath("/sales/new");
+    revalidatePath("/activity");
     revalidatePath("/");
 
-    return { success: true, productId: validated.productId, oldPrice: Number(oldPrice || 0), newPrice: validated.newPrice };
+    return {
+      success: true,
+      productId: validated.productId,
+      oldPrice: Number(oldPrice || 0),
+      newPrice: validated.newPrice,
+      message: `تم تحديث سعر «${product.name_ar}» بنجاح من ${Number(oldPrice || 0).toFixed(2)} إلى ${validated.newPrice.toFixed(2)} ج.م.`,
+    };
   } catch (err) {
     return { success: false, message: toArabicActionError(err, "تعذر تحديث سعر الصنف.") };
   }
@@ -353,6 +401,51 @@ export async function reactivateProductAction(productId: string) {
   );
 }
 
+export async function getProductRelationsSummaryAction(productId: string): Promise<ActionResult<{
+  stockQty: number;
+  openReservationsCount: number;
+  purchasesCount: number;
+  salesCount: number;
+  movementsCount: number;
+  reasons: string[];
+}>> {
+  const parsedId = z.string().uuid("معرف الصنف غير صحيح.").safeParse(productId);
+  if (!parsedId.success) return { success: false, message: "معرف الصنف غير صحيح." };
+  try {
+    const { supabase, profile } = await getAuthenticatedProfile();
+    const pid = parsedId.data;
+    const [balRes, resRes, grRes, invRes, movRes] = await Promise.all([
+      supabase.from("stock_balances").select("balance").eq("organization_id", profile.organization_id).eq("product_id", pid),
+      supabase.from("reservation_lines").select("id, reservations!inner(status)").eq("product_id", pid).in("reservations.status", ["RESERVED", "PARTIAL_DELIVERY"]),
+      supabase.from("goods_receipt_lines").select("id", { count: "exact", head: true }).eq("product_id", pid),
+      supabase.from("sales_invoice_lines").select("id", { count: "exact", head: true }).eq("product_id", pid),
+      supabase.from("stock_movements").select("id", { count: "exact", head: true }).eq("organization_id", profile.organization_id).eq("product_id", pid),
+    ]);
+    const stockQty = Number((balRes.data || []).reduce((s: number, r: any) => s + Number(r.balance || 0), 0).toFixed(3));
+    const openReservationsCount = (resRes.data || []).length;
+    const purchasesCount = grRes.count || 0;
+    const salesCount = invRes.count || 0;
+    const movementsCount = movRes.count || 0;
+    const reasons: string[] = [];
+    if (stockQty !== 0) reasons.push(`رصيد مخزون فعلي (${stockQty})`);
+    if (openReservationsCount > 0) reasons.push(`${openReservationsCount} حجز مفتوح`);
+    if (purchasesCount > 0) reasons.push(`${purchasesCount} سطر مشتريات / استلام`);
+    if (salesCount > 0) reasons.push(`${salesCount} سطر فواتير بيع`);
+    if (movementsCount > 0) reasons.push(`${movementsCount} حركة مخزون (تحويل/تسوية/استلام)`);
+    return {
+      success: true,
+      stockQty,
+      openReservationsCount,
+      purchasesCount,
+      salesCount,
+      movementsCount,
+      reasons,
+    };
+  } catch (err) {
+    return { success: false, message: toArabicActionError(err, "تعذر فحص ارتباطات الصنف.") };
+  }
+}
+
 export async function deleteProductAction(productId: string): Promise<ActionResult> {
   const parsedId = z.string().uuid("معرف الصنف غير صحيح.").safeParse(productId);
   if (!parsedId.success) return { success: false, message: "معرف الصنف غير صحيح." };
@@ -370,6 +463,14 @@ export async function deleteProductAction(productId: string): Promise<ActionResu
       .maybeSingle();
     if (!existing) {
       return { success: false, message: "الصنف غير موجود بالمؤسسة الحالية." };
+    }
+
+    const relations = await getProductRelationsSummaryAction(parsedId.data);
+    if (relations.success && relations.reasons.length > 0) {
+      return {
+        success: false,
+        message: `لا يمكن حذف الصنف «${existing.name_ar}» لارتباطه بـ: ${relations.reasons.join("، ")}. يمكنك إيقافه بدل الحذف.`,
+      };
     }
 
     const { data, error } = await supabase
