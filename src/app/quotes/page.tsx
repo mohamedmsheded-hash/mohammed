@@ -2,6 +2,7 @@
 
 import React, { useEffect, useState } from "react";
 import Link from "next/link";
+import { useRouter } from "next/navigation";
 import {
   FileSpreadsheet,
   PlusCircle,
@@ -41,6 +42,7 @@ interface QuoteRow {
   status: "ACTIVE" | "EXPIRED" | "CONVERTED" | "REJECTED";
   created_by_name: string;
   converted_invoice_number?: string;
+  warehouse_id?: string | null;
   notes?: string;
 }
 
@@ -55,6 +57,7 @@ function resolveTierPrice(product: ProductOption, tier?: string | null): number 
 }
 
 export default function QuotesPage() {
+  const router = useRouter();
   const [quotes, setQuotes] = useState<QuoteRow[]>([]);
   const [reservations, setReservations] = useState<QuoteRow[]>([]);
   const [customers, setCustomers] = useState<CustomerOption[]>([]);
@@ -65,6 +68,10 @@ export default function QuotesPage() {
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [saving, setSaving] = useState(false);
   const [loading, setLoading] = useState(true);
+  const [convertTarget, setConvertTarget] = useState<QuoteRow | null>(null);
+  const [convertWarehouseId, setConvertWarehouseId] = useState("");
+  const [converting, setConverting] = useState(false);
+  const [convertError, setConvertError] = useState("");
 
   // Form state
   const [formData, setFormData] = useState({
@@ -106,6 +113,7 @@ export default function QuotesPage() {
         status: q.status === "CONVERTED_INVOICE" || q.status === "CONVERTED_RESERVATION" ? "CONVERTED" : q.status,
         created_by_name: "",
         converted_invoice_number: q.converted_doc_number || undefined,
+        warehouse_id: firstLine?.warehouse_id || null,
         notes: q.notes || undefined,
       };
     });
@@ -160,20 +168,40 @@ export default function QuotesPage() {
   const convertedCount = pureQuotes.filter((q) => q.status === "CONVERTED").length;
   const conversionRate = pureQuotes.length > 0 ? (convertedCount / pureQuotes.length) * 100 : null;
 
-  const handleConvertToInvoice = async (quote: QuoteRow) => {
-    if (!quote.is_stock_reserved && !confirm(`هل تريد تحويل عرض السعر ${quote.quote_number} للعميل ${quote.customer_name} إلى فاتورة مبيعات مباشرة؟`)) return;
+  const handleConvertToInvoice = (quote: QuoteRow) => {
     if (quote.is_stock_reserved) {
       alert("الحجوزات تُحول من شاشة تفاصيل الحجز للحفاظ على السعر المحجوز.");
-      window.location.href = `/reservations/${quote.id}`;
+      router.push(`/reservations/${quote.id}`);
       return;
     }
 
+    const existingValidWh =
+      quote.warehouse_id && warehouses.some((w) => w.id === quote.warehouse_id)
+        ? quote.warehouse_id
+        : "";
+    setConvertTarget(quote);
+    setConvertWarehouseId(existingValidWh);
+    setConvertError("");
+  };
+
+  const handleConfirmConvertToInvoice = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!convertTarget) return;
+    if (!convertWarehouseId) {
+      setConvertError("يرجى اختيار المخزن الذي ستصدر منه الفاتورة.");
+      return;
+    }
+
+    setConverting(true);
+    setConvertError("");
     try {
-      const result = await convertQuotationToInvoiceAction(quote.id);
-      alert(`تم إنشاء فاتورة مبيعات مسودة ${result.invoiceNumber}.`);
-      await loadQuotesData();
+      const result = await convertQuotationToInvoiceAction(convertTarget.id, convertWarehouseId);
+      setConvertTarget(null);
+      router.push(`/sales/${result.invoiceId}`);
     } catch (error) {
-      alert(error instanceof Error ? error.message : "تعذر تحويل عرض السعر إلى فاتورة.");
+      setConvertError(error instanceof Error ? error.message : "تعذر تحويل عرض السعر إلى فاتورة.");
+    } finally {
+      setConverting(false);
     }
   };
 
@@ -604,20 +632,20 @@ export default function QuotesPage() {
                 </div>
               </div>
 
-              {formData.is_stock_reserved && (
-                <div>
-                  <label className="block text-xs font-semibold text-gray-700 mb-1">المخزن للحجز *</label>
-                  <select
-                    value={formData.warehouse_id}
-                    onChange={(e) => setFormData({ ...formData, warehouse_id: e.target.value })}
-                    className="w-full border border-gray-300 rounded-lg p-2.5 text-sm focus:outline-hidden focus:border-primary bg-white"
-                    required
-                  >
-                    <option value="">اختر المخزن</option>
-                    {warehouses.map((warehouse) => <option key={warehouse.id} value={warehouse.id}>{warehouse.name_ar}</option>)}
-                  </select>
-                </div>
-              )}
+              <div>
+                <label className="block text-xs font-semibold text-gray-700 mb-1">
+                  {formData.is_stock_reserved ? "المخزن للحجز *" : "المخزن (مقترح عند التحويل لفاتورة)"}
+                </label>
+                <select
+                  value={formData.warehouse_id}
+                  onChange={(e) => setFormData({ ...formData, warehouse_id: e.target.value })}
+                  className="w-full border border-gray-300 rounded-lg p-2.5 text-sm focus:outline-hidden focus:border-primary bg-white"
+                  required={formData.is_stock_reserved}
+                >
+                  <option value="">{formData.is_stock_reserved ? "اختر المخزن" : "سيُحدد عند التحويل لفاتورة"}</option>
+                  {warehouses.map((warehouse) => <option key={warehouse.id} value={warehouse.id}>{warehouse.name_ar}</option>)}
+                </select>
+              </div>
 
               {/* Stock Reservation Option */}
               <div className="p-3.5 rounded-xl border border-blue-200 bg-blue-50/60 space-y-1">
@@ -664,6 +692,93 @@ export default function QuotesPage() {
                 </Button>
                 <Button type="submit" disabled={saving} className="bg-primary hover:bg-primary-hover text-white">
                   {saving ? "جاري الحفظ..." : "حفظ وإصدار عرض السعر"}
+                </Button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* Convert Quotation to Invoice Modal */}
+      {convertTarget && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 backdrop-blur-xs p-4">
+          <div role="dialog" aria-modal="true" aria-labelledby="convert-quote-title" className="bg-white rounded-2xl border border-gray-200 shadow-2xl w-full max-w-md overflow-hidden animate-in fade-in zoom-in-95">
+            <div className="flex items-center justify-between p-5 border-b border-gray-100 bg-gray-50/50">
+              <div className="flex items-center gap-2">
+                <Receipt className="w-5 h-5 text-primary" />
+                <h3 id="convert-quote-title" className="font-bold text-gray-900 text-base">تحويل عرض السعر إلى فاتورة مسودة</h3>
+              </div>
+              <button
+                type="button"
+                aria-label="إغلاق"
+                disabled={converting}
+                onClick={() => setConvertTarget(null)}
+                className="text-gray-400 hover:text-gray-600 p-1 rounded-lg"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <form onSubmit={handleConfirmConvertToInvoice} className="p-6 space-y-4 text-xs">
+              <div className="rounded-xl bg-gray-50 border border-gray-200 p-3 space-y-1">
+                <div className="flex justify-between gap-2">
+                  <span className="text-gray-500">رقم العرض:</span>
+                  <strong className="font-mono text-gray-900">{convertTarget.quote_number}</strong>
+                </div>
+                <div className="flex justify-between gap-2">
+                  <span className="text-gray-500">العميل:</span>
+                  <strong className="text-gray-900">{convertTarget.customer_name}</strong>
+                </div>
+                <div className="flex justify-between gap-2">
+                  <span className="text-gray-500">الأصناف:</span>
+                  <span className="text-gray-800 text-left">{convertTarget.items_summary}</span>
+                </div>
+                <div className="flex justify-between gap-2 pt-1 border-t border-gray-200">
+                  <span className="text-gray-500">القيمة التقديرية:</span>
+                  <strong className="font-mono text-primary">{formatCurrency(convertTarget.total_amount)}</strong>
+                </div>
+              </div>
+
+              <div>
+                <label htmlFor="convert-quote-warehouse" className="block font-bold text-gray-800 mb-1.5">
+                  اختر المخزن الذي ستصدر منه الفاتورة *
+                </label>
+                <select
+                  id="convert-quote-warehouse"
+                  required
+                  value={convertWarehouseId}
+                  onChange={(e) => {
+                    setConvertWarehouseId(e.target.value);
+                    setConvertError("");
+                  }}
+                  className="w-full border border-gray-300 rounded-lg p-2.5 text-sm bg-white focus:outline-hidden focus:border-primary"
+                >
+                  <option value="">اختر المخزن...</option>
+                  {warehouses.map((warehouse) => (
+                    <option key={warehouse.id} value={warehouse.id}>
+                      {warehouse.name_ar}
+                    </option>
+                  ))}
+                </select>
+                {!convertTarget.warehouse_id && (
+                  <p className="mt-1.5 text-[11px] text-amber-800">
+                    عرض السعر لا يحدد مخزناً مسبقاً؛ يرجى اختيار المخزن يدوياً قبل إنشاء المسودة.
+                  </p>
+                )}
+              </div>
+
+              {convertError && (
+                <p role="alert" className="rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 font-bold text-rose-800">
+                  {convertError}
+                </p>
+              )}
+
+              <div className="flex items-center justify-end gap-2 pt-2 border-t border-gray-100">
+                <Button type="button" variant="outline" disabled={converting} onClick={() => setConvertTarget(null)}>
+                  إلغاء
+                </Button>
+                <Button type="submit" disabled={converting || !convertWarehouseId} className="bg-primary hover:bg-primary-hover text-white">
+                  {converting ? "جارٍ إنشاء المسودة وفتحها..." : "إنشاء المسودة وفتحها للمراجعة"}
                 </Button>
               </div>
             </form>

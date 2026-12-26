@@ -315,7 +315,7 @@ function ReportsAndInventoryAuditContent() {
       needCalendar || needAudit
         ? supabase.from("suppliers").select("id,name_ar,current_balance").order("name_ar")
         : okEmpty,
-      needAudit ? supabase.from("warehouses").select("id,name_ar,is_scrap_yard").order("name_ar") : okEmpty,
+      needAudit ? supabase.from("warehouses").select("id,name_ar,is_scrap_yard").eq("is_active", true).order("name_ar") : okEmpty,
       needAudit ? supabase.from("brands").select("id,name_ar,default_bag_weight_kg") : okEmpty,
       needAudit ? supabase.from("product_sizes").select("id,product_id,size_label,bag_weight_kg,stock_qty").eq("is_active", true).order("sort_order") : okEmpty,
       needAudit

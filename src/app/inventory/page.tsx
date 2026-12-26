@@ -77,6 +77,7 @@ export default function InventoryPage() {
   const [visibleStockCount, setVisibleStockCount] = useState(12);
   const [loading, setLoading] = useState(true);
   const [noAssignedWarehouse, setNoAssignedWarehouse] = useState(false);
+  const [isScopedUser, setIsScopedUser] = useState(false);
 
   const [showTransfer, setShowTransfer] = useState(false);
   const [trSourceWh, setTrSourceWh] = useState("");
@@ -134,6 +135,7 @@ export default function InventoryPage() {
 
     const roleUpper = String(profileRow?.role_code || userAccess?.roleCode || "").toUpperCase();
     const isGlobalRole = roleUpper === "ADMIN" || roleUpper === "GENERAL_MANAGER";
+    setIsScopedUser(!isGlobalRole);
     const assignedWhIds = new Set((whAccessRows || []).map((r: any) => r.warehouse_id));
     // stock_balances RLS already restricts rows to warehouses the user can VIEW via user_can_access_warehouse()
     const balanceWhIds = new Set((balances || []).map((b: any) => b.warehouse_id).filter(Boolean));
@@ -201,6 +203,10 @@ export default function InventoryPage() {
         .filter((b) => b.qty !== 0);
       const reconciledTotal = Number(breakdown.reduce((s, b) => s + b.qty, 0).toFixed(3));
       if (whs.length === 0) return;
+      const prodBelongsToScope =
+        breakdown.length > 0 ||
+        Boolean(prod.default_warehouse_id && whMap.has(prod.default_warehouse_id));
+      if (!isGlobalRole && !prodBelongsToScope) return;
       compiledSizes.push({
         productId: prod.id,
         productName: prod.name_ar,
@@ -305,6 +311,19 @@ export default function InventoryPage() {
     return matchesSearch;
   });
 
+  const visibleSizeRows = selectedWh === "ALL"
+    ? sizeRows
+    : sizeRows
+        .map((row) => {
+          const breakdown = row.warehouseBreakdown.filter((b) => b.warehouseId === selectedWh);
+          return {
+            ...row,
+            warehouseBreakdown: breakdown,
+            totalStockQty: Number(breakdown.reduce((s, b) => s + b.qty, 0).toFixed(3)),
+          };
+        })
+        .filter((row) => row.warehouseBreakdown.length > 0);
+
   const totalValuation = whFilteredRows.reduce((s, r) => s + Math.max(0, r.physicalQty) * r.replacementCost, 0);
   const totalReservedItems = whFilteredRows.filter((r) => r.reservedQty > 0).length;
   const lowStockCount = whsCountForLowStock();
@@ -317,6 +336,7 @@ export default function InventoryPage() {
       reservations: rawReservations,
       branchId: activeBranchId,
       warehouseId: selectedWh,
+      scopedToWarehouse: isScopedUser || selectedWh !== "ALL",
     }).length;
   }
   const visibleWarehouseCount = selectedWh === "ALL" ? warehouses.length : warehouses.some((w) => w.id === selectedWh) ? 1 : 0;
@@ -397,7 +417,7 @@ export default function InventoryPage() {
             onClick={() => setViewMode("SIZES")}
             className={`px-3.5 py-2 rounded-lg text-xs font-extrabold border ${viewMode === "SIZES" ? "bg-nav text-white border-nav" : "bg-surface border-border text-muted"}`}
           >
-            أرصدة المقاسات التفصيلية ({sizeRows.length})
+            أرصدة المقاسات التفصيلية ({visibleSizeRows.length})
           </button>
         </div>
 
@@ -566,16 +586,12 @@ export default function InventoryPage() {
                 </tr>
               </thead>
               <tbody className="divide-y divide-border/70">
-                {sizeRows.filter((sr) => {
+                {visibleSizeRows.filter((sr) => {
                   const q = searchQuery.trim().toLowerCase();
-                  const matchesSearch = !q || sr.productName.toLowerCase().includes(q) || sr.productCode.toLowerCase().includes(q) || sr.sizeLabel.toLowerCase().includes(q);
-                  const matchesWh = selectedWh === "ALL" || sr.warehouseBreakdown.some((b) => b.warehouseId === selectedWh);
-                  return matchesSearch && matchesWh;
+                  return !q || sr.productName.toLowerCase().includes(q) || sr.productCode.toLowerCase().includes(q) || sr.sizeLabel.toLowerCase().includes(q);
                 }).map((sr) => {
-                  const displayedBreakdown = selectedWh === "ALL"
-                    ? sr.warehouseBreakdown
-                    : sr.warehouseBreakdown.filter((b) => b.warehouseId === selectedWh);
-                  const displayedTotal = Number(displayedBreakdown.reduce((s, b) => s + b.qty, 0).toFixed(3));
+                  const displayedBreakdown = sr.warehouseBreakdown;
+                  const displayedTotal = sr.totalStockQty;
                   return (
                   <tr key={sr.sizeId} className="hover:bg-[#fafbfd]">
                     <td className="p-3.5 font-bold">
@@ -600,8 +616,8 @@ export default function InventoryPage() {
                   </tr>
                   );
                 })}
-                {sizeRows.length === 0 && (
-                  <tr><td colSpan={4} className="p-8 text-center text-muted">لا توجد مقاسات مسجلة للأصناف بعد.</td></tr>
+                {visibleSizeRows.length === 0 && (
+                  <tr><td colSpan={4} className="p-8 text-center text-muted">لا توجد مقاسات مسجلة للأصناف في النطاق المحدد.</td></tr>
                 )}
               </tbody>
             </table>

@@ -141,6 +141,37 @@ export function normalizeCompanyName(name: string | null | undefined): string {
   return trimmed.replace(/(^|\s)شركه(\s|$)/g, "$1شركة$2");
 }
 
+/**
+ * Builds a word-order-insensitive canonical key for warehouse duplicate checks.
+ * Example: "مخزن الأدوات الصحية والسيراميك" === "مخزن السيراميك والأدوات الصحية".
+ */
+export function normalizeWarehouseNameKey(name: string | null | undefined): string {
+  const cleaned = String(name || "")
+    .trim()
+    .toLocaleLowerCase()
+    .replace(/[\u064B-\u065F\u0670\u0640]/g, "") // diacritics + tatweel
+    .replace(/[أإآٱ]/g, "ا")
+    .replace(/ة/g, "ه")
+    .replace(/ى/g, "ي")
+    .replace(/[^\p{L}\p{N}\s]+/gu, " ")
+    .trim();
+
+  if (!cleaned) return "";
+
+  const tokens = cleaned
+    .split(/\s+/)
+    .map((token) => {
+      let t = token;
+      if (t.length > 3 && t.startsWith("وال")) t = t.slice(3);
+      else if (t.length > 2 && t.startsWith("ال")) t = t.slice(2);
+      else if (t.length > 2 && t.startsWith("و")) t = t.slice(1);
+      return t;
+    })
+    .filter(Boolean);
+
+  return [...new Set(tokens)].sort().join(" ");
+}
+
 const ASCII_HANDLE_REGEX = /^[a-z0-9._@-]+$/i;
 
 export function isRawUsernameHandle(value: string | null | undefined): boolean {

@@ -4,6 +4,7 @@ import { z } from "zod";
 import { revalidatePath } from "next/cache";
 import { getAuthenticatedProfile, hasPermission } from "@/lib/supabase/auth";
 import { getValidationMessage, toArabicActionError, type ActionResult } from "@/lib/action-result";
+import { normalizeWarehouseNameKey } from "@/lib/arabic";
 import { validateEntityNameGuard } from "@/lib/product-guards";
 import { EgyptianPhoneSchema } from "@/lib/validation";
 import { generateEntityCode } from "@/server/services/entity-codes";
@@ -51,12 +52,18 @@ export async function saveWarehouseAction(input: WarehouseInput): Promise<Action
       .select("id, name_ar")
       .eq("organization_id", profile.organization_id);
 
-    const normalizedName = validated.name_ar.trim().toLocaleLowerCase();
-    const duplicate = (existingWarehouses || []).find(
-      (w: any) => w.id !== validated.id && String(w.name_ar || "").trim().toLocaleLowerCase() === normalizedName
-    );
+    const normalizedNameKey = normalizeWarehouseNameKey(validated.name_ar);
+    const duplicate = (existingWarehouses || []).find((w: any) => {
+      if (w.id === validated.id) return false;
+      const existingRaw = String(w.name_ar || "").trim().toLocaleLowerCase();
+      if (existingRaw === validated.name_ar.trim().toLocaleLowerCase()) return true;
+      return Boolean(normalizedNameKey) && normalizeWarehouseNameKey(w.name_ar) === normalizedNameKey;
+    });
     if (duplicate) {
-      return { success: false, message: `يوجد مخزن آخر مسجل بنفس الاسم «${validated.name_ar}»؛ اختر اسماً مميزاً.` };
+      return {
+        success: false,
+        message: `يوجد مخزن آخر مسجل بنفس الاسم أو بنفس الكلمات بترتيب مختلف «${duplicate.name_ar}»؛ اختر اسماً مميزاً.`,
+      };
     }
 
     const row = {
@@ -557,6 +564,11 @@ export async function createSupplierTransactionAction(
       },
     });
 
+    const txNumber = String((data as any)?.tx_number || "").trim();
+    const txAmount = Number((data as any)?.total_amount ?? validated.amount ?? 0);
+    const formattedAmount = Number.isFinite(txAmount) ? txAmount.toFixed(2) : "";
+    const txLabel = txTypeLabels[validated.tx_type] || "حركة المورد";
+
     revalidatePath("/suppliers");
     revalidatePath("/inventory");
     revalidatePath("/finance");
@@ -565,7 +577,7 @@ export async function createSupplierTransactionAction(
     return {
       success: true,
       result: data,
-      message: `تم تسجيل ${txTypeLabels[validated.tx_type] || "حركة المورد"} بنجاح.`,
+      message: `تم تسجيل ${txLabel}${txNumber ? ` رقم ${txNumber}` : ""}${formattedAmount ? ` بمبلغ ${formattedAmount} ج.م` : ""} بنجاح.`,
     };
   } catch (err) {
     return { success: false, message: toArabicActionError(err, "تعذر تنفيذ حركة المورد.") };

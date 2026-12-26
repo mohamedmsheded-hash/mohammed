@@ -1,6 +1,7 @@
 "use client";
 
 import React, { useEffect, useState } from "react";
+import Link from "next/link";
 import {
   Wallet,
   CheckCircle2,
@@ -10,6 +11,7 @@ import {
   ArrowDownLeft,
   ArrowUpRight,
   Upload,
+  Printer,
 } from "lucide-react";
 import { AppShell } from "@/components/layout/app-shell";
 import { StatCard } from "@/components/ui/stat-card";
@@ -42,6 +44,7 @@ export default function FinancePage() {
   const [activeTab, setActiveTab] = useState<"CASHBOXES" | "PENDING_VERIFICATION" | "LEDGER">("CASHBOXES");
   const [cashboxes, setCashboxes] = useState<any[]>([]);
   const [movements, setMovements] = useState<any[]>([]);
+  const [voucherNumbersById, setVoucherNumbersById] = useState<Record<string, string>>({});
   const [pendingReceipts, setPendingReceipts] = useState<any[]>([]);
   const [customers, setCustomers] = useState<any[]>([]);
   const [suppliers, setSuppliers] = useState<any[]>([]);
@@ -75,6 +78,8 @@ export default function FinancePage() {
       { data: custs },
       { data: sups },
       { data: methods },
+      { data: allRecNums },
+      { data: allPayNums },
     ] = await Promise.all([
       supabase.from("cashboxes").select("*").eq("is_active", true).order("current_balance", { ascending: false }),
       supabase.from("cash_movements").select("*, cashbox:cashboxes(name_ar)").order("created_at", { ascending: false }).limit(50),
@@ -82,8 +87,14 @@ export default function FinancePage() {
       supabase.from("customers").select("id,name_ar").is("parent_customer_id", null).eq("is_active", true),
       supabase.from("suppliers").select("id,name_ar").eq("is_active", true),
       supabase.from("payment_methods").select("*").eq("is_active", true).order("sort_order"),
+      supabase.from("receipts").select("id,receipt_number").order("created_at", { ascending: false }).limit(200),
+      supabase.from("payments").select("id,payment_number").order("created_at", { ascending: false }).limit(200),
     ]);
 
+    const numMap: Record<string, string> = {};
+    (allRecNums || []).forEach((r: any) => { if (r.id && r.receipt_number) numMap[r.id] = r.receipt_number; });
+    (allPayNums || []).forEach((p: any) => { if (p.id && p.payment_number) numMap[p.id] = p.payment_number; });
+    setVoucherNumbersById(numMap);
     setCashboxes(boxes || []);
     setMovements(movs || []);
     setPendingReceipts(recs || []);
@@ -270,10 +281,13 @@ export default function FinancePage() {
                   <th className="p-3">النوع</th>
                   <th className="p-3">البيان</th>
                   <th className="p-3 text-left">المبلغ</th>
+                  <th className="p-3 text-center">طباعة السند</th>
                 </tr>
               </thead>
               <tbody className="divide-y">
-                {loading ? <tr><td colSpan={5} className="p-6 text-center">جاري التحميل...</td></tr> : movements.map((m) => (
+                {loading ? <tr><td colSpan={6} className="p-6 text-center">جاري التحميل...</td></tr> : movements.map((m) => {
+                  const voucherNumber = m.source_doc_id ? voucherNumbersById[m.source_doc_id] : "";
+                  return (
                   <tr key={m.id}>
                     <td className="p-3">{formatDate(m.created_at)}</td>
                     <td className="p-3 font-bold">{m.cashbox?.name_ar}</td>
@@ -282,8 +296,22 @@ export default function FinancePage() {
                     <td className={`p-3 text-left font-black ${m.movement_type === "RECEIPT" ? "text-emerald-700" : "text-rose-600"}`}>
                       {formatCurrency(Number(m.amount))}
                     </td>
+                    <td className="p-3 text-center">
+                      {voucherNumber ? (
+                        <Link
+                          href={`/finance/voucher/${encodeURIComponent(voucherNumber)}`}
+                          className="inline-flex items-center gap-1 rounded-md border border-border bg-white px-2.5 py-1 text-[11px] font-bold text-foreground hover:bg-gray-50"
+                        >
+                          <Printer className="h-3.5 w-3.5" />
+                          <span>{voucherNumber}</span>
+                        </Link>
+                      ) : (
+                        <span className="text-muted">—</span>
+                      )}
+                    </td>
                   </tr>
-                ))}
+                  );
+                })}
               </tbody>
             </table>
           </div>

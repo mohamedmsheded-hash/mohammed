@@ -14,13 +14,14 @@ import {
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { formatCurrency, formatDate } from "@/lib/utils";
+import { resolveCompanyIdentity, type ResolvedCompanyIdentity } from "@/lib/company-identity";
 import { createClient } from "@/lib/supabase/client";
 
 export default function VoucherPrintPage() {
   const params = useParams();
   const voucherId = params?.id as string;
   const [voucherData, setVoucherData] = useState<any>(null);
-  const [organizationName, setOrganizationName] = useState("");
+  const [companyIdentity, setCompanyIdentity] = useState<ResolvedCompanyIdentity | null>(null);
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
@@ -49,7 +50,7 @@ export default function VoucherPrintPage() {
           : supabase.from("suppliers").select("name_ar").eq("id", payment.supplier_id).maybeSingle(),
         supabase.from("cashboxes").select("name_ar").eq("id", source.cashbox_id).maybeSingle(),
         supabase.from("profiles").select("full_name").eq("id", isReceipt ? receipt.received_by : payment.paid_by).maybeSingle(),
-        supabase.from("organizations").select("name_ar").eq("id", source.organization_id).maybeSingle(),
+        supabase.from("organizations").select("name_ar, tax_number, commercial_reg, settings").eq("id", source.organization_id).maybeSingle(),
       ]);
       if (!active) return;
       setVoucherData({
@@ -63,7 +64,7 @@ export default function VoucherPrintPage() {
         notes: source.notes || "-",
         received_by_name: actorResult.data?.full_name || "-",
       });
-      setOrganizationName(organizationResult.data?.name_ar || "");
+      setCompanyIdentity(resolveCompanyIdentity(organizationResult.data));
       setLoading(false);
     };
     void loadVoucher();
@@ -101,16 +102,22 @@ export default function VoucherPrintPage() {
         {/* Header */}
         <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3 border-b-2 border-primary pb-4 mb-5 sm:mb-6">
           <div className="flex items-center gap-3 min-w-0">
-            <div className="w-10 h-10 shrink-0 rounded-lg bg-orange-600 text-white flex items-center justify-center font-black text-xl">
-              ن
-            </div>
+            {companyIdentity?.name && (
+              <div className="w-10 h-10 shrink-0 rounded-lg bg-orange-600 text-white flex items-center justify-center font-black text-xl">
+                {companyIdentity.name.trim().charAt(0)}
+              </div>
+            )}
             <div className="min-w-0">
-              <h1 className="text-base sm:text-lg font-black text-gray-900 break-words">
-                {organizationName}
-              </h1>
-              <p className="text-[11px] text-gray-500 font-semibold break-words">
-                طريق الواحات - 6 أكتوبر | ت: 0233445566 | س.ت: 109823
-              </p>
+              {companyIdentity?.name && (
+                <h1 className="text-base sm:text-lg font-black text-gray-900 break-words">
+                  {companyIdentity.name}
+                </h1>
+              )}
+              {companyIdentity?.metaLine && (
+                <p className="text-[11px] text-gray-500 font-semibold break-words">
+                  {companyIdentity.metaLine}
+                </p>
+              )}
             </div>
           </div>
 

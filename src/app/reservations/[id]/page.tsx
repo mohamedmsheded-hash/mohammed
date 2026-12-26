@@ -18,6 +18,7 @@ import { Button } from "@/components/ui/button";
 import { NumericInput } from "@/components/ui/numeric-input";
 import { QrCodeSvg } from "@/components/ui/qr-code";
 import { formatCurrency, formatDate, roundMoney } from "@/lib/utils";
+import { resolveCompanyIdentity, type ResolvedCompanyIdentity } from "@/lib/company-identity";
 import { buildWhatsAppUrl, formatInvoiceWhatsAppMessage } from "@/lib/whatsapp";
 import { createClient } from "@/lib/supabase/client";
 import { useRealtimeRefresh } from "@/lib/supabase/realtime";
@@ -35,6 +36,7 @@ export default function ReservationQrViewPage() {
   const [authorized, setAuthorized] = useState(false);
   const [isLoggedIn, setIsLoggedIn] = useState(false);
   const [reservation, setReservation] = useState<any>(null);
+  const [companyIdentity, setCompanyIdentity] = useState<ResolvedCompanyIdentity | null>(null);
   const [receipts, setReceipts] = useState<any[]>([]);
   const [paymentMethods, setPaymentMethods] = useState<any[]>([]);
   const [cashboxes, setCashboxes] = useState<any[]>([]);
@@ -123,7 +125,7 @@ export default function ReservationQrViewPage() {
         });
       }
 
-      const [{ data: recs }, { data: methods }, { data: boxes }, { data: whs }, { data: prods }, { data: szs }, { data: un }, { data: subs }] = await Promise.all([
+      const [{ data: recs }, { data: methods }, { data: boxes }, { data: whs }, { data: prods }, { data: szs }, { data: un }, { data: subs }, { data: orgData }] = await Promise.all([
         supabase.from("receipts").select("*").eq("reservation_id", res.id).order("created_at", { ascending: false }),
         supabase.from("payment_methods").select("*").eq("is_active", true).order("sort_order"),
         supabase.from("cashboxes").select("id,name_ar,type,current_balance").eq("is_active", true).order("current_balance", { ascending: false }),
@@ -132,7 +134,9 @@ export default function ReservationQrViewPage() {
         supabase.from("product_sizes").select("id,product_id,size_label").eq("organization_id", res.organization_id).eq("is_active", true).order("sort_order"),
         supabase.from("units").select("id,code,name_ar"),
         supabase.from("customers").select("id,name_ar").eq("parent_customer_id", res.customer_id).eq("is_active", true).order("name_ar"),
+        supabase.from("organizations").select("name_ar, tax_number, commercial_reg, settings").eq("id", res.organization_id).maybeSingle(),
       ]);
+      setCompanyIdentity(resolveCompanyIdentity(orgData));
       setReceipts(recs || []);
       setPaymentMethods(methods || []);
       setCashboxes(boxes || []);
@@ -429,7 +433,7 @@ export default function ReservationQrViewPage() {
               <span>إيصال حجز كميات (لا يخصم من المخزون إلا عند الصرف بفاتورة)</span>
             </div>
             <h1 className="text-lg sm:text-xl font-black flex items-center gap-2 flex-wrap">
-              <span>شركة شديد لتجارة مواد البناء</span>
+              {companyIdentity?.name && <span>{companyIdentity.name}</span>}
               <span className={`text-[11px] font-bold px-2.5 py-0.5 rounded-full border ${
                 reservation.status === "CANCELLED"
                   ? "bg-rose-50 text-rose-700 border-rose-200"
@@ -448,6 +452,9 @@ export default function ReservationQrViewPage() {
                   : "محجوز"}
               </span>
             </h1>
+            {companyIdentity?.metaLine && (
+              <p className="text-[11px] text-gray-500 font-semibold mt-0.5 break-words">{companyIdentity.metaLine}</p>
+            )}
             <p className="text-xs text-gray-500 mt-1 break-words">
               العميل: <strong>{reservation.customer?.name_ar}</strong>
               {reservation.sub_customer?.name_ar ? ` (المستلم: ${reservation.sub_customer.name_ar})` : ""}

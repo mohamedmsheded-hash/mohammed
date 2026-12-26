@@ -23,6 +23,7 @@ import { Button } from "@/components/ui/button";
 import { NumericInput } from "@/components/ui/numeric-input";
 import { PanelDialog } from "@/components/ui/panel-dialog";
 import { formatCurrency, formatDate } from "@/lib/utils";
+import { resolveCompanyIdentity, type ResolvedCompanyIdentity } from "@/lib/company-identity";
 import { computeInvoiceReturnSummary } from "@/lib/invoice-status";
 import { projectCreditSettlementBalance } from "@/lib/customer-statement";
 import { getSalesReturnApproverNames, processSalesReturn, voidSalesReturn } from "@/server/actions/returns";
@@ -116,6 +117,7 @@ const getReturnItemDisplay = (productName: string, unitName: string) => {
 
 export default function ReturnsPage() {
   const [returnsList, setReturnsList] = useState<SalesReturnRow[]>(initialReturns);
+  const [companyIdentity, setCompanyIdentity] = useState<ResolvedCompanyIdentity | null>(null);
   const [printTarget, setPrintTarget] = useState<SalesReturnRow | null>(null);
   const [searchTerm, setSearchTerm] = useState("");
   const [methodFilter, setMethodFilter] = useState("ALL");
@@ -179,13 +181,17 @@ export default function ReturnsPage() {
       setLoadingData(true);
       setLoadError("");
       try {
-        const [returnResult, invoiceResult, cashboxResult, returnLineResult, unitResult] = await Promise.all([
+        const [returnResult, invoiceResult, cashboxResult, returnLineResult, unitResult, orgResult] = await Promise.all([
           supabase.from("sales_returns").select("id,original_invoice_id,return_number,return_date,total_refund_amount,net_refund_amount,vat_refund_amount,debt_reduction_amount,credit_added_amount,reason,approved_by,refund_method,cashbox_id,status,void_reason,voided_at,original_invoice:sales_invoices(invoice_number,customer_name_snap),lines:sales_return_lines(is_damaged,returned_quantity,historical_unit_cost,total_refund,unit:units!sales_return_lines_unit_id_fkey(name_ar),target_warehouse:warehouses(name_ar),product:products(name_ar,base_unit_id),original_line:sales_invoice_lines!sales_return_lines_original_line_id_fkey(product_name_snap,conversion_factor))").order("created_at", { ascending: false }),
           supabase.from("sales_invoices").select("id,invoice_number,invoice_date,total_amount,paid_amount,remaining_balance,payment_type,customer_name_snap,status,warehouse:warehouses(name_ar),customer:customers!sales_invoices_customer_id_fkey(name_ar,phone,current_balance,credit_balance),lines:sales_invoice_lines(id,product_name_snap,entered_quantity,entered_unit_id,historical_cogs,unit_price_snap,total_line_amount,vat_amount,vat_rate_snap,unit:units!sales_invoice_lines_entered_unit_id_fkey(name_ar))").eq("status", "APPROVED").order("invoice_date", { ascending: false }),
           supabase.from("cashboxes").select("id,name_ar,type,is_active,current_balance").order("current_balance", { ascending: false }),
           supabase.from("sales_return_lines").select("sales_return_id,original_line_id,returned_quantity"),
           supabase.from("units").select("id,name_ar"),
+          supabase.from("organizations").select("name_ar, tax_number, commercial_reg, settings").limit(1).maybeSingle(),
         ]);
+        if (orgResult.data) {
+          setCompanyIdentity(resolveCompanyIdentity(orgResult.data));
+        }
         if (returnResult.error || invoiceResult.error || cashboxResult.error || returnLineResult.error || unitResult.error) {
           throw new Error("تعذر تحميل بيانات المرتجعات أو الفواتير أو الخزائن.");
         }
@@ -735,7 +741,8 @@ export default function ReturnsPage() {
         <div id="erp-return-receipt" className="erp-return-receipt hidden print:block">
           <div className="text-center border-b-2 border-gray-900 pb-3">
             <h1 className="text-xl font-black">إيصال مرتجع مبيعات</h1>
-            <p className="mt-1 text-sm font-bold">شركة شديد لتجارة مواد البناء</p>
+            {companyIdentity?.name && <p className="mt-1 text-sm font-bold">{companyIdentity.name}</p>}
+            {companyIdentity?.metaLine && <p className="mt-0.5 text-[11px] text-gray-600">{companyIdentity.metaLine}</p>}
             <p className="text-xs">رقم المرتجع: {printTarget.return_number} | تاريخ التسجيل: <span className="whitespace-nowrap">{printTarget.return_date}</span></p>
           </div>
           <div className="mt-4 space-y-2 text-sm">

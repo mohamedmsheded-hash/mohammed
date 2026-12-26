@@ -831,6 +831,15 @@ export default function NewSalesInvoicePage() {
     }
 
     try {
+      if (docMode === "INVOICE") {
+        const initialBusyText = approveImmediately
+          ? "جارٍ إنشاء الفاتورة واعتمادها وصرف المخزون…"
+          : "جارٍ حفظ مسودة الفاتورة…";
+        setToastMessage({ text: initialBusyText, tone: "success" });
+        setFormSuccess(initialBusyText);
+      } else {
+        setToastMessage({ text: "جارٍ تسجيل إيصال الحجز…", tone: "success" });
+      }
       const proofPath = await uploadProofImageIfPresent();
 
       const payloadLines = lines.map((l) => ({
@@ -927,6 +936,7 @@ export default function NewSalesInvoicePage() {
         lines: payloadLines,
       });
       if (!res.success) {
+        setFormSuccess("");
         rejectSubmission(res.message);
         return;
       }
@@ -934,12 +944,15 @@ export default function NewSalesInvoicePage() {
       setLastInvoice({ id: res.invoiceId, number: res.invoiceNumber });
 
       if (approveImmediately) {
+        const approvingText = `تم إنشاء الفاتورة ${res.invoiceNumber} — جارٍ الاعتماد وخصم المخزون…`;
+        setFormSuccess(approvingText);
         setToastMessage({
-          text: `تم إنشاء الفاتورة ${res.invoiceNumber} — جارٍ الاعتماد وخصم المخزون…`,
+          text: approvingText,
           tone: "success",
         });
         const approveRes = await approveSalesInvoice(res.invoiceId, approvalIdempotencyKey);
         if (!approveRes.success) {
+          setFormSuccess("");
           setFormError(`تم حفظ الفاتورة ${res.invoiceNumber} كمسودة، لكن تعذر اعتمادها: ${approveRes.error}`);
           setToastMessage({
             text: `تم حفظ الفاتورة ${res.invoiceNumber} كمسودة، لكن تعذر اعتمادها: ${approveRes.error}`,
@@ -985,6 +998,8 @@ export default function NewSalesInvoicePage() {
         router.push(`/sales/${res.invoiceId}`);
       }
     } catch (error: any) {
+      setFormSuccess("");
+      setToastMessage(null);
       setFormError(error?.message ? String(error.message).replace(/^حدث خطأ:\s*/, "") : "تعذر إتمام العملية. حاول مرة أخرى.");
     } finally {
       submissionRef.current = false;
@@ -1847,7 +1862,7 @@ export default function NewSalesInvoicePage() {
                     onClick={() => handleSubmit(true)}
                   >
                     {submitMode === "APPROVE" ? <Loader2 className="w-4 h-4 animate-spin" /> : <CheckCircle2 className="w-4 h-4" />}
-                    <span>{submitMode === "APPROVE" ? "جارٍ الاعتماد…" : "اعتماد الفاتورة وصرف المخزن الآن"}</span>
+                    <span>{submitMode === "APPROVE" ? "جارٍ الإنشاء والاعتماد…" : "اعتماد الفاتورة وصرف المخزن الآن"}</span>
                   </Button>
                 </>
               )}

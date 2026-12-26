@@ -1,5 +1,5 @@
 export interface LowStockInput {
-  products: Array<{ id: string; name_ar: string; min_reorder_qty?: number | string | null; unit?: { name_ar?: string | null } | Array<{ name_ar?: string | null }> | null }>;
+  products: Array<{ id: string; name_ar: string; default_warehouse_id?: string | null; min_reorder_qty?: number | string | null; unit?: { name_ar?: string | null } | Array<{ name_ar?: string | null }> | null }>;
   warehouses: Array<{ id: string; branch_id?: string | null; is_active?: boolean; is_scrap_yard?: boolean | null }>;
   balances: Array<{ warehouse_id: string; product_id: string; balance: number | string | null }>;
   reservations: Array<{
@@ -8,6 +8,7 @@ export interface LowStockInput {
   }>;
   branchId?: string | null;
   warehouseId?: string | null;
+  scopedToWarehouse?: boolean;
 }
 
 export interface LowStockAlertItem {
@@ -28,6 +29,7 @@ export function computeLowStockAlerts({
   reservations,
   branchId,
   warehouseId,
+  scopedToWarehouse = false,
 }: LowStockInput): LowStockAlertItem[] {
   const hasBranchAssignments = warehouses.some((w) => Boolean(w.branch_id));
   const branchScopedWarehouses =
@@ -56,7 +58,17 @@ export function computeLowStockAlerts({
     });
   });
 
+  const isSingleOrScoped = scopedToWarehouse || Boolean(warehouseId && warehouseId !== "ALL");
+
   return products
+    .filter((p) => {
+      if (!isSingleOrScoped) return true;
+      return (
+        stockByProd.has(p.id) ||
+        reservedByProd.has(p.id) ||
+        Boolean(p.default_warehouse_id && activeNonScrapIds.has(p.default_warehouse_id))
+      );
+    })
     .map((p) => ({
       id: p.id,
       name_ar: p.name_ar,

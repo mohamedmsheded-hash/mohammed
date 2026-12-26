@@ -6,6 +6,7 @@ import { AppShell } from "@/components/layout/app-shell";
 import { BarcodeScanner } from "@/components/ui/barcode-scanner";
 import { Button } from "@/components/ui/button";
 import { QrCodeSvg } from "@/components/ui/qr-code";
+import { SuccessToast } from "@/components/ui/success-toast";
 import { formatEmployeeDisplayName } from "@/lib/arabic";
 import {
   getAttendanceData,
@@ -44,11 +45,14 @@ export default function AttendancePage() {
   const [notice, setNotice] = useState("");
   const [manualEmpId, setManualEmpId] = useState("");
   const [manualCode, setManualCode] = useState("");
+  const [manualFeedback, setManualFeedback] = useState<{ tone: "success" | "error"; text: string } | null>(null);
 
   const handleManualAttendance = async (eventType: AttendanceEvent, targetId?: string) => {
     setSaving(true);
     setError("");
-    setNotice(`جارٍ تسجيل ${eventLabel(eventType)} يدوياً...`);
+    setManualFeedback(null);
+    const pendingText = `جارٍ تسجيل ${eventLabel(eventType)} يدوياً...`;
+    setNotice(pendingText);
     try {
       const result = await registerManualAttendanceAction({
         eventType,
@@ -57,13 +61,20 @@ export default function AttendancePage() {
       if (!result.success) {
         setNotice("");
         setError(result.error);
+        setManualFeedback({ tone: "error", text: result.error });
         return;
       }
-      setNotice(`تم تسجيل ${eventLabel(result.data.event_type as AttendanceEvent)} يدوياً ${formatTime(result.data.recorded_at, data?.timezone || "Africa/Cairo")}`);
+      const empName = result.data.employee_name || displayEmployeeName(data?.employeeName);
+      const timeText = formatTime(result.data.recorded_at, data?.timezone || "Africa/Cairo");
+      const successText = `تم تسجيل ${eventLabel(result.data.event_type as AttendanceEvent)} للموظف «${empName}» الساعة ${timeText}.`;
+      setNotice(successText);
+      setManualFeedback({ tone: "success", text: successText });
       await loadData(selectedDate || undefined);
     } catch (reason) {
+      const errText = reason instanceof Error ? reason.message : "تعذر تسجيل الحضور يدوياً";
       setNotice("");
-      setError(reason instanceof Error ? reason.message : "تعذر تسجيل الحضور يدوياً");
+      setError(errText);
+      setManualFeedback({ tone: "error", text: errText });
     } finally {
       setSaving(false);
     }
@@ -124,6 +135,13 @@ export default function AttendancePage() {
 
   return (
     <AppShell breadcrumbs={[{ label: "الرئيسية", href: "/" }, { label: "الحضور والانصراف" }]}>
+      {(error || notice) && (
+        <SuccessToast
+          message={error || notice}
+          tone={error ? "error" : "success"}
+          onClose={() => { setError(""); setNotice(""); }}
+        />
+      )}
       <div className="space-y-6">
         <header className="flex flex-col gap-3 border-b border-gray-200 pb-5 sm:flex-row sm:items-end sm:justify-between">
           <div>
@@ -243,6 +261,18 @@ export default function AttendancePage() {
                   تسجيل انصراف للموظف
                 </Button>
               </div>
+              {manualFeedback && (
+                <p
+                  role={manualFeedback.tone === "error" ? "alert" : "status"}
+                  className={`mt-2 rounded-lg border px-3 py-2 text-xs font-bold ${
+                    manualFeedback.tone === "error"
+                      ? "border-rose-200 bg-rose-50 text-rose-800"
+                      : "border-emerald-200 bg-emerald-50 text-emerald-800"
+                  }`}
+                >
+                  {manualFeedback.text}
+                </p>
+              )}
             </div>
             <div className="flex flex-col gap-3 border-y border-gray-200 py-4 sm:flex-row sm:items-end sm:justify-between">
               <div><h2 className="font-bold text-gray-900">حركة الموظفين</h2><p className="mt-1 text-xs text-gray-500">{checkIns} حضور · {checkOuts} انصراف</p></div>

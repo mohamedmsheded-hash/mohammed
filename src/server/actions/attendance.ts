@@ -164,7 +164,11 @@ async function recordAttendanceEvent(
   return data;
 }
 
-export async function registerEmployeeQrAttendance(employeeIdInput: string, eventTypeInput: string) {
+export async function registerEmployeeQrAttendance(
+  employeeIdInput: string,
+  eventTypeInput: string,
+  options?: { bypassTargetPermission?: boolean }
+) {
   try {
     const employeeId = z.string().uuid().parse(employeeIdInput);
     const eventType = AttendanceEventSchema.parse(eventTypeInput);
@@ -172,19 +176,19 @@ export async function registerEmployeeQrAttendance(employeeIdInput: string, even
     requireAttendanceRegistration(profile);
 
     const admin = createAdminClient();
-    let employee: { id: string; organization_id: string; branch_id: string | null } = profile;
+    let employee: { id: string; organization_id: string; branch_id: string | null; full_name?: string | null } = profile;
     if (employeeId !== profile.id) {
       if (!hasPermission(profile, "attendance_manage")) {
         throw new AttendanceRegistrationError("تسجيل موظف آخر يتطلب صلاحية إدارة الحضور");
       }
       const { data: target, error: targetError } = await admin.from("profiles")
-        .select("id,organization_id,branch_id,is_active,role_code,permissions_json")
+        .select("id,organization_id,branch_id,full_name,is_active,role_code,permissions_json")
         .eq("id", employeeId)
         .eq("organization_id", profile.organization_id)
         .eq("is_active", true)
         .maybeSingle();
       if (targetError || !target) throw new AttendanceRegistrationError("الموظف غير موجود أو غير نشط");
-      if (!hasPermission(target, "attendance_register")) {
+      if (!options?.bypassTargetPermission && !hasPermission(target, "attendance_register")) {
         throw new AttendanceRegistrationError("الموظف غير مخوّل بتسجيل الحضور والانصراف");
       }
       employee = target;
@@ -216,7 +220,14 @@ export async function registerEmployeeQrAttendance(employeeIdInput: string, even
       .lt("expires_at", new Date().toISOString())
       .lt("created_at", cutoff);
 
-    return { success: true as const, data: await recordAttendanceEvent(employee, branch.id, challenge.id, eventType) };
+    const record = await recordAttendanceEvent(employee, branch.id, challenge.id, eventType);
+    return {
+      success: true as const,
+      data: {
+        ...record,
+        employee_name: employee.full_name || "الموظف",
+      },
+    };
   } catch (reason) {
     if (reason instanceof AttendanceRegistrationError) {
       return { success: false as const, error: reason.message };
@@ -235,5 +246,8 @@ export async function registerManualAttendanceAction(params: {
 }) {
   const { profile } = await getAuthenticatedProfile();
   const targetId = params.targetEmployeeId?.trim() || profile.id;
-  return registerEmployeeQrAttendance(targetId, params.eventType);
+  const isAdminOnBehalf = targetId !== profile.id && hasPermission(profile, "attendance_manage");
+  return registerEmployeeQrAttendance(targetId, params.eventType, {
+    bypassTargetPermission: isAdminOnBehalf,
+  });
 }

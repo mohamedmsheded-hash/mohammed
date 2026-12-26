@@ -209,38 +209,84 @@ export async function createSalesInvoiceDraft(
       return { success: false, message: "ليس لديك صلاحية إنشاء فواتير بيع." };
     }
 
-    let effectiveBranchId = validated.branch_id || profile.branch_id || "";
-    if (!effectiveBranchId) {
-      const { data: fallbackBranch } = await supabase
-        .from("branches")
-        .select("id")
+    const productIds = [...new Set(validated.lines.map((l) => l.product_id))];
+    const unitIds = [...new Set(validated.lines.map((line) => line.entered_unit_id))];
+    const sizeIds = [...new Set(validated.lines.map((l) => l.product_size_id).filter(Boolean) as string[])];
+    const staffIds = [validated.delivered_by_id, validated.loaded_by_id, validated.carried_by_id].filter(Boolean) as string[];
+
+    const [
+      branchResult,
+      productsResult,
+      unitsResult,
+      organizationResult,
+      warehouseResult,
+      sizesResult,
+      staffResult,
+      contractorResult,
+      nextNumResult,
+    ] = await Promise.all([
+      validated.branch_id || profile.branch_id
+        ? Promise.resolve({ data: { id: validated.branch_id || profile.branch_id || "" } })
+        : supabase
+            .from("branches")
+            .select("id")
+            .eq("organization_id", effectiveOrgId)
+            .eq("is_active", true)
+            .order("name_ar")
+            .limit(1)
+            .maybeSingle(),
+      supabase
+        .from("products")
+        .select("id, name_ar, base_unit_id, replacement_cost, vat_exempt, vat_rate_override")
+        .in("id", productIds),
+      supabase
+        .from("units")
+        .select("id, name_ar, decimal_places")
+        .in("id", unitIds),
+      supabase
+        .from("organizations")
+        .select("name_ar, tax_number, commercial_reg, settings")
+        .eq("id", effectiveOrgId)
+        .single(),
+      supabase
+        .from("warehouses")
+        .select("id, name_ar")
+        .eq("id", validated.warehouse_id)
         .eq("organization_id", effectiveOrgId)
-        .eq("is_active", true)
-        .order("name_ar")
-        .limit(1)
-        .maybeSingle();
-      effectiveBranchId = fallbackBranch?.id || "";
-    }
+        .single(),
+      sizeIds.length > 0
+        ? supabase.from("product_sizes").select("id, size_label").in("id", sizeIds)
+        : Promise.resolve({ data: [] as any[] }),
+      staffIds.length > 0
+        ? supabase.from("profiles").select("id, full_name").in("id", staffIds).eq("organization_id", effectiveOrgId)
+        : Promise.resolve({ data: [] as any[] }),
+      validated.contractor_id
+        ? supabase
+            .from("contractors")
+            .select("id, name_ar, commission_type, commission_value")
+            .eq("id", validated.contractor_id)
+            .eq("organization_id", effectiveOrgId)
+            .maybeSingle()
+        : Promise.resolve({ data: null }),
+      supabase.rpc("get_next_document_number", {
+        p_org_id: effectiveOrgId,
+        p_doc_type: "INV",
+        p_prefix: "INV",
+      }),
+    ]);
+
+    const effectiveBranchId = branchResult.data?.id || "";
     if (!effectiveBranchId) {
       return { success: false, message: "لا يوجد فرع نشط مرتبط بالمؤسسة الحالية." };
     }
 
-    const productIds = validated.lines.map((l) => l.product_id);
-    const { data: products, error: prodErr } = await supabase
-      .from("products")
-      .select("id, name_ar, base_unit_id, replacement_cost, vat_exempt, vat_rate_override")
-      .in("id", productIds);
-
+    const { data: products, error: prodErr } = productsResult;
     if (prodErr || !products) {
       return { success: false, message: "فشل استرجاع بيانات الأصناف المحددة من قاعدة البيانات." };
     }
     const productMap = new Map(products.map((p) => [p.id, p]));
-    const unitIds = [...new Set(validated.lines.map((line) => line.entered_unit_id))];
-    const { data: units, error: unitsError } = await supabase
-      .from("units")
-      .select("id, name_ar, decimal_places")
-      .in("id", unitIds);
 
+    const { data: units, error: unitsError } = unitsResult;
     if (unitsError || !units) {
       return { success: false, message: "فشل استرجاع أسماء وحدات القياس لحفظها في الفاتورة." };
     }
@@ -254,13 +300,13 @@ export async function createSalesInvoiceDraft(
       }
     }
 
-    const { data: organizationSnapshot, error: organizationError } = await supabase
-      .from("organizations")
-      .select("name_ar, tax_number, commercial_reg, settings")
-      .eq("id", effectiveOrgId)
-      .single();
+    const { data: organizationSnapshot, error: organizationError } = organizationResult;
     if (organizationError || !organizationSnapshot) {
       return { success: false, message: "فشل استرجاع بيانات المؤسسة لحفظها في الفاتورة." };
+    }
+    const { data: warehouseSnapshot, error: warehouseError } = warehouseResult;
+    if (warehouseError || !warehouseSnapshot) {
+      return { success: false, message: "المخزن المحدد غير موجود أو لا يتبع المؤسسة الحالية." };
     }
     const companyVatRate = resolveEffectiveVatRate(organizationSnapshot.settings, validated.invoice_date);
 
@@ -273,12 +319,7 @@ export async function createSalesInvoiceDraft(
       }
     }
 
-    const sizeIds = [...new Set(validated.lines.map((l) => l.product_size_id).filter(Boolean) as string[])];
-    let sizeNameMap = new Map<string, string>();
-    if (sizeIds.length > 0) {
-      const { data: sizeRows } = await supabase.from("product_sizes").select("id, size_label").in("id", sizeIds);
-      sizeNameMap = new Map((sizeRows || []).map((s: any) => [s.id, s.size_label]));
-    }
+    const sizeNameMap = new Map((sizesResult.data || []).map((s: any) => [s.id, s.size_label]));
 
     const processedLines = validated.lines.map((line) => {
       const prod = productMap.get(line.product_id);
@@ -382,53 +423,25 @@ export async function createSalesInvoiceDraft(
       customerSnapshots = data;
     }
 
-    const { data: warehouseSnapshot, error: warehouseError } = await supabase
-      .from("warehouses")
-      .select("id, name_ar")
-      .eq("id", validated.warehouse_id)
-      .eq("organization_id", effectiveOrgId)
-      .single();
-
-    if (warehouseError || !warehouseSnapshot) {
-      return { success: false, message: "المخزن المحدد غير موجود أو لا يتبع المؤسسة الحالية." };
-    }
     const customerSnapshotMap = new Map(customerSnapshots.map((customer) => [customer.id, customer]));
     const customerSnapshot = billingCustomerId ? customerSnapshotMap.get(billingCustomerId) : null;
     const subCustomerSnapshot = actualSubId ? customerSnapshotMap.get(actualSubId) : null;
 
-    // Resolve staff & contractor snapshots
-    const staffIds = [validated.delivered_by_id, validated.loaded_by_id, validated.carried_by_id].filter(Boolean) as string[];
-    let staffMap = new Map<string, string>();
-    if (staffIds.length > 0) {
-      const { data: staffRows } = await supabase.from("profiles").select("id, full_name").in("id", staffIds).eq("organization_id", effectiveOrgId);
-      staffMap = new Map((staffRows || []).map((s: any) => [s.id, s.full_name]));
-    }
+    const staffMap = new Map((staffResult.data || []).map((s: any) => [s.id, s.full_name]));
 
     let contractorNameSnap: string | null = null;
     let contractorCommission = Number(validated.contractor_commission_amount ?? 0);
-    if (validated.contractor_id) {
-      const { data: contractor } = await supabase
-        .from("contractors")
-        .select("id, name_ar, commission_type, commission_value")
-        .eq("id", validated.contractor_id)
-        .eq("organization_id", effectiveOrgId)
-        .maybeSingle();
-      if (contractor) {
-        contractorNameSnap = contractor.name_ar;
-        if (validated.contractor_commission_amount == null) {
-          contractorCommission = contractor.commission_type === "PERCENT"
-            ? Number(((totalAmount * Number(contractor.commission_value || 0)) / 100).toFixed(2))
-            : Number(Number(contractor.commission_value || 0).toFixed(2));
-        }
+    const contractor = contractorResult.data;
+    if (contractor) {
+      contractorNameSnap = contractor.name_ar;
+      if (validated.contractor_commission_amount == null) {
+        contractorCommission = contractor.commission_type === "PERCENT"
+          ? Number(((totalAmount * Number(contractor.commission_value || 0)) / 100).toFixed(2))
+          : Number(Number(contractor.commission_value || 0).toFixed(2));
       }
     }
 
-    const { data: nextNum } = await supabase.rpc("get_next_document_number", {
-      p_org_id: effectiveOrgId,
-      p_doc_type: "INV",
-      p_prefix: "INV",
-    });
-    const invoiceNumber = nextNum || `INV-${Date.now()}`;
+    const invoiceNumber = nextNumResult.data || `INV-${Date.now()}`;
 
     const { data: invoice, error: invErr } = await supabase
       .from("sales_invoices")

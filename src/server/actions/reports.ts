@@ -94,16 +94,21 @@ export async function createQuotationAction(input: z.input<typeof QuotationSchem
   return { success: true, quotation: data };
 }
 
-export async function convertQuotationToInvoiceAction(quotationId: string) {
+export async function convertQuotationToInvoiceAction(quotationId: string, warehouseId: string) {
   const { supabase, profile } = await getAuthenticatedProfile();
 
   if (!hasPermission(profile, "sales_create")) {
     throw new Error("ليس لديك صلاحية تحويل عرض السعر إلى فاتورة");
   }
 
+  const parsedWarehouseId = z.string().uuid("يرجى اختيار المخزن أولاً قبل تحويل عرض السعر إلى فاتورة.").safeParse(warehouseId);
+  if (!parsedWarehouseId.success) {
+    throw new Error("يرجى اختيار المخزن أولاً قبل تحويل عرض السعر إلى فاتورة.");
+  }
+
   const { data: quotation, error: quotationError } = await supabase
     .from("quotations")
-    .select("id, customer_id, quote_date, lines_json, total_amount, status")
+    .select("id, customer_id, quote_number, quote_date, lines_json, total_amount, status")
     .eq("id", quotationId)
     .eq("organization_id", profile.organization_id)
     .single();
@@ -115,42 +120,30 @@ export async function convertQuotationToInvoiceAction(quotationId: string) {
     throw new Error("لا يمكن تحويل عرض سعر غير نشط.");
   }
 
-  const { data: branch } = await supabase
-    .from("branches")
-    .select("id")
+  const { data: warehouse } = await supabase
+    .from("warehouses")
+    .select("id, branch_id")
+    .eq("id", parsedWarehouseId.data)
     .eq("organization_id", profile.organization_id)
     .eq("is_active", true)
-    .order("name_ar")
-    .limit(1)
     .maybeSingle();
 
-  const rawLines = Array.isArray(quotation.lines_json) ? quotation.lines_json : [];
-  const preferredWarehouseId = rawLines[0]?.warehouse_id || null;
+  if (!warehouse) throw new Error("المخزن المختار غير نشط أو غير موجود في المؤسسة الحالية.");
 
-  let warehouse: { id: string } | null = null;
-  if (preferredWarehouseId) {
-    const { data: matchedWh } = await supabase
-      .from("warehouses")
-      .select("id")
-      .eq("id", preferredWarehouseId)
-      .eq("organization_id", profile.organization_id)
-      .eq("is_active", true)
-      .maybeSingle();
-    warehouse = matchedWh;
-  }
-  if (!warehouse) {
-    const { data: fallbackWh } = await supabase
-      .from("warehouses")
+  let resolvedBranchId = warehouse.branch_id || profile.branch_id || undefined;
+  if (!resolvedBranchId) {
+    const { data: branch } = await supabase
+      .from("branches")
       .select("id")
       .eq("organization_id", profile.organization_id)
       .eq("is_active", true)
       .order("name_ar")
       .limit(1)
       .maybeSingle();
-    warehouse = fallbackWh;
+    resolvedBranchId = branch?.id || undefined;
   }
 
-  if (!warehouse) throw new Error("لا يوجد مخزن نشط يمكن إنشاء الفاتورة له.");
+  const rawLines = Array.isArray(quotation.lines_json) ? quotation.lines_json : [];
 
   const lines = rawLines.map((line: any) => ({
     product_id: line.product_id,
@@ -169,7 +162,7 @@ export async function convertQuotationToInvoiceAction(quotationId: string) {
   if (lines.length === 0) throw new Error("عرض السعر لا يحتوي على بنود قابلة للتحويل.");
 
   const invoice = await createSalesInvoiceDraft({
-    branch_id: branch?.id,
+    branch_id: resolvedBranchId,
     warehouse_id: warehouse.id,
     customer_id: quotation.customer_id || null,
     invoice_date: new Date().toISOString().slice(0, 10),
@@ -177,7 +170,7 @@ export async function convertQuotationToInvoiceAction(quotationId: string) {
     discount_amount: 0,
     paid_amount: 0,
     freight_charge: 0,
-    notes: `تحويل مباشر من عرض السعر ${quotationId}`,
+    notes: `تحويل مباشر من عرض السعر ${quotation.quote_number || quotationId}`,
     lines,
   });
 
@@ -202,5 +195,5 @@ export async function convertQuotationToInvoiceAction(quotationId: string) {
   revalidatePath("/quotes");
   revalidatePath("/sales");
   revalidatePath("/sales/new");
-  return { success: true, invoiceNumber: invoice.invoiceNumber };
+  return { success: true, invoiceId: invoice.invoiceId, invoiceNumber: invoice.invoiceNumber };
 }
