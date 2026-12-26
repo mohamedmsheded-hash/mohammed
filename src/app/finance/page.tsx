@@ -16,7 +16,7 @@ import { StatCard } from "@/components/ui/stat-card";
 import { Button } from "@/components/ui/button";
 import { NumericInput } from "@/components/ui/numeric-input";
 import { PanelDialog } from "@/components/ui/panel-dialog";
-import { formatCurrency, formatDate } from "@/lib/utils";
+import { formatCurrency, formatDate, roundMoney } from "@/lib/utils";
 import { createClient } from "@/lib/supabase/client";
 import { useRealtimeRefresh } from "@/lib/supabase/realtime";
 import {
@@ -352,7 +352,7 @@ export default function FinancePage() {
             </div>
             <div>
               <label htmlFor="finance-receipt-amount" className="block font-bold mb-1">المبلغ *</label>
-              <NumericInput id="finance-receipt-amount" min="0.01" step="0.01" required value={recAmount} onChange={(e) => setRecAmount(Number(e.target.value))} className="w-full h-9 px-2 border rounded-lg font-black" />
+              <NumericInput id="finance-receipt-amount" min="0.01" step="0.01" required value={roundMoney(recAmount)} onChange={(e) => setRecAmount(roundMoney(e.target.value))} className="w-full h-9 px-2 border rounded-lg font-black" />
             </div>
             <div>
               <label htmlFor="finance-receipt-proof" className="block font-bold mb-1">صورة التحويل / الإيصال</label>
@@ -463,7 +463,7 @@ export default function FinancePage() {
             </div>
             <div>
               <label htmlFor="finance-payment-amount" className="block font-bold mb-1">المبلغ *</label>
-              <NumericInput id="finance-payment-amount" min="0.01" step="0.01" required value={payAmount} onChange={(e) => setPayAmount(Number(e.target.value))} className="w-full h-9 px-2 border rounded-lg font-black" />
+              <NumericInput id="finance-payment-amount" min="0.01" step="0.01" required value={roundMoney(payAmount)} onChange={(e) => setPayAmount(roundMoney(e.target.value))} className="w-full h-9 px-2 border rounded-lg font-black" />
             </div>
             <div>
               <label className="block font-bold mb-1">البيان</label>

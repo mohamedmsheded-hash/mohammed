@@ -17,7 +17,7 @@ import {
 import { Button } from "@/components/ui/button";
 import { NumericInput } from "@/components/ui/numeric-input";
 import { QrCodeSvg } from "@/components/ui/qr-code";
-import { formatCurrency, formatDate } from "@/lib/utils";
+import { formatCurrency, formatDate, roundMoney } from "@/lib/utils";
 import { buildWhatsAppUrl, formatInvoiceWhatsAppMessage } from "@/lib/whatsapp";
 import { createClient } from "@/lib/supabase/client";
 import { useRealtimeRefresh } from "@/lib/supabase/realtime";
@@ -109,7 +109,7 @@ export default function ReservationQrViewPage() {
 
     if (res) {
       setReservation(res);
-      setPayAmount(Math.max(0, Number(res.remaining_amount || 0)));
+      setPayAmount(roundMoney(Math.max(0, Number(res.remaining_amount || 0))));
 
       // Log QR scan access into audit_logs
       if (logScan) {
@@ -342,8 +342,8 @@ export default function ReservationQrViewPage() {
                   setEditSubCustomerId(reservation.sub_customer_id || "");
                   setEditResDate(reservation.reservation_date || "");
                   setEditExpiryDate(reservation.expiry_date || "");
-                  setEditDiscount(Number(reservation.discount_amount || 0));
-                  setEditFreight(Number(reservation.freight_charge || 0));
+                  setEditDiscount(roundMoney(reservation.discount_amount));
+                  setEditFreight(roundMoney(reservation.freight_charge));
                   setEditNotes(reservation.notes || "");
                   setEditError("");
                   setEditLines((reservation.lines || []).map((l: any) => ({
@@ -354,8 +354,8 @@ export default function ReservationQrViewPage() {
                     entered_quantity: Number(l.entered_quantity),
                     entered_unit_id: l.entered_unit_id,
                     conversion_factor: Number(l.conversion_factor || 1),
-                    unit_price: Number(l.unit_price_snap),
-                    line_discount: Number(l.line_discount || 0),
+                    unit_price: roundMoney(l.unit_price_snap),
+                    line_discount: roundMoney(l.line_discount),
                     weight_kg: l.weight_kg ? String(l.weight_kg) : "",
                     weight_tons: l.weight_kg ? String(kgToTons(Number(l.weight_kg))) : "",
                     line_notes: l.line_notes || "",
@@ -649,7 +649,7 @@ export default function ReservationQrViewPage() {
                       entered_quantity: 1,
                       entered_unit_id: p.base_unit_id,
                       conversion_factor: 1,
-                      unit_price: Number(p.current_sale_price || 0),
+                      unit_price: roundMoney(p.current_sale_price),
                       line_discount: 0,
                       weight_kg: "",
                       weight_tons: "",
@@ -672,7 +672,7 @@ export default function ReservationQrViewPage() {
                         onChange={(e) => {
                           const p = products.find((x) => x.id === e.target.value);
                           const sz = productSizes.find((s) => s.product_id === e.target.value);
-                          setEditLines((prev) => prev.map((r) => r.key === l.key ? { ...r, product_id: e.target.value, product_size_id: sz?.id || "", size_label_snap: sz?.size_label || "", entered_unit_id: p?.base_unit_id || r.entered_unit_id, unit_price: Number(p?.current_sale_price || 0) } : r));
+                          setEditLines((prev) => prev.map((r) => r.key === l.key ? { ...r, product_id: e.target.value, product_size_id: sz?.id || "", size_label_snap: sz?.size_label || "", entered_unit_id: p?.base_unit_id || r.entered_unit_id, unit_price: roundMoney(p?.current_sale_price) } : r));
                         }}
                         className="w-full h-8 px-2 bg-white border rounded font-bold"
                       >
@@ -692,7 +692,7 @@ export default function ReservationQrViewPage() {
                     </div>
                     <div>
                       <label className="block text-[10px] font-bold mb-1">السعر</label>
-                      <NumericInput step="0.5" value={l.unit_price} onChange={(e) => setEditLines((prev) => prev.map((r) => r.key === l.key ? { ...r, unit_price: Number(e.target.value) } : r))} className="w-full h-8 px-2 bg-white border rounded font-bold text-center" />
+                      <NumericInput step="0.5" value={roundMoney(l.unit_price)} onChange={(e) => setEditLines((prev) => prev.map((r) => r.key === l.key ? { ...r, unit_price: roundMoney(e.target.value) } : r))} className="w-full h-8 px-2 bg-white border rounded font-bold text-center" />
                     </div>
                     <div>
                       <label className="block text-[10px] font-bold mb-1">المقاس</label>
@@ -713,11 +713,11 @@ export default function ReservationQrViewPage() {
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 border-t pt-3">
               <div>
                 <label className="block font-bold mb-1">الخصم</label>
-                <NumericInput min="0" value={editDiscount} onChange={(e) => setEditDiscount(Number(e.target.value))} className="w-full h-9 px-2 border rounded-lg font-bold" />
+                <NumericInput min="0" step="0.01" value={roundMoney(editDiscount)} onChange={(e) => setEditDiscount(roundMoney(e.target.value))} className="w-full h-9 px-2 border rounded-lg font-bold" />
               </div>
               <div>
                 <label className="block font-bold mb-1">النولون والمشال</label>
-                <NumericInput min="0" value={editFreight} onChange={(e) => setEditFreight(Number(e.target.value))} className="w-full h-9 px-2 border rounded-lg font-bold" />
+                <NumericInput min="0" step="0.01" value={roundMoney(editFreight)} onChange={(e) => setEditFreight(roundMoney(e.target.value))} className="w-full h-9 px-2 border rounded-lg font-bold" />
               </div>
               <div>
                 <label className="block font-bold mb-1">ملاحظات الحجز</label>
@@ -830,7 +830,7 @@ export default function ReservationQrViewPage() {
             <h3 className="font-extrabold text-base">تسجيل دفعة جزئية أو كلية للحجز</h3>
             <div>
               <label className="block text-xs font-bold mb-1">المبلغ</label>
-              <NumericInput step="0.01" required value={payAmount} onChange={(e) => setPayAmount(Number(e.target.value))} className="w-full h-10 px-3 border rounded-lg font-extrabold" />
+              <NumericInput step="0.01" required value={roundMoney(payAmount)} onChange={(e) => setPayAmount(roundMoney(e.target.value))} className="w-full h-10 px-3 border rounded-lg font-extrabold" />
             </div>
             <div>
               <label className="block text-xs font-bold mb-1">طريقة الدفع</label>

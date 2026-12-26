@@ -60,6 +60,7 @@ export function NumericInput({ value, onChange, onFocus, onBlur, onInput, onInva
       }}
       onBlur={(event) => {
         isFocused.current = false;
+        setDraft(displayValue(value));
         onBlur?.(event);
       }}
     />

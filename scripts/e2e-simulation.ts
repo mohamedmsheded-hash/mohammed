@@ -1,16 +1,23 @@
-/**
- * End-to-End Commercial Lifecycle Simulation for Construction Store ERP
- * Executes a full operational cycle: Procurement -> Invoicing -> Delivery -> Payment -> Return -> Backup
- */
+/** Illustrative domain calculations only; this script does not call Supabase or run E2E tests. */
 
 import { CostingEngine } from "../src/server/services/costing-engine";
-import { ExcelEngine } from "../src/server/services/excel-engine";
-import { runAutomatedBackup } from "./backup-db";
 
 async function runEndToEndSimulation() {
   console.log("================================================================================");
-  console.log("🚀 STARTING END-TO-END COMMERCIAL ERP SIMULATION (CONSTRUCTION MATERIALS)");
+  console.log("ILLUSTRATIVE CONSTRUCTION ERP DOMAIN CALCULATIONS (NO DATABASE CALLS)");
   console.log("================================================================================\n");
+
+  const sampleSales = [
+    { date: "2026-02-12", invoice: "INV-2026-0184", customer: "شركة النخبة للمقاولات", product: "أسمنت السويدي مقاوم 42.5", quantity: "200 شيكارة", total: 29600, paid: 14800 },
+    { date: "2026-05-08", invoice: "INV-2026-0461", customer: "مؤسسة الرواد لأعمال البناء", product: "حديد تسليح عز 12 مم", quantity: "4.5 طن", total: 179100, paid: 100000 },
+    { date: "2026-08-21", invoice: "INV-2026-0837", customer: "شركة الصفوة للتعمير", product: "رمل محاجر مغسول", quantity: "22 متر مكعب", total: 4070, paid: 4070 },
+    { date: "2026-11-29", invoice: "INV-2026-1196", customer: "شركة العمران الحديث للمقاولات", product: "حديد تسليح عز 10 مم", quantity: "12 طن", total: 510000, paid: 300000 },
+  ];
+  console.log("📋 [0/7] REALISTIC TRAINING EXAMPLES (FICTIONAL, NOT PRODUCTION DATA):");
+  for (const sale of sampleSales) {
+    console.log(`   - ${sale.date} | ${sale.invoice} | ${sale.customer} | ${sale.product} | ${sale.quantity} | ${sale.total.toLocaleString()} EGP total / ${sale.paid.toLocaleString()} EGP paid`);
+  }
+  console.log("");
 
   // Step 1: Procurement & Bascule Weighing
   console.log("📦 [1/7] PROCUREMENT & WEIGHBRIDGE BASCULE:");
@@ -93,17 +100,8 @@ async function runEndToEndSimulation() {
   console.log(`   - Customer Debt Credited: -${refundAmount.toLocaleString()} EGP`);
   console.log("   ✅ Sellable inventory protected from contaminated stock.\n");
 
-  // Step 7: Independent Off-Site Backup
-  console.log("🛡️ [7/7] INDEPENDENT DISASTER RECOVERY DRILL & BACKUP:");
-  const backup = await runAutomatedBackup();
-  console.log(`   - Backup ID: ${backup.backupId}`);
-  console.log(`   - Database Schema Version: ${backup.databaseSchemaVersion}`);
-  console.log(`   - Total Records Backed Up: ${backup.totalRecordsCount}`);
-  console.log(`   - SHA-256 Checksum: ${backup.checksumSha256}`);
-  console.log("   ✅ Independent Backup Verified Successfully.\n");
-
   console.log("================================================================================");
-  console.log("🎉 ALL 7/7 END-TO-END COMMERCIAL LIFE CYCLE STEPS COMPLETED 100% SUCCESS");
+  console.log("SIMULATION COMPLETE: no Supabase transaction or backup was executed");
   console.log("================================================================================");
 }
 

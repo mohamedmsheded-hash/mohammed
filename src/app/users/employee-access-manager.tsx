@@ -7,7 +7,7 @@ import { Button } from "@/components/ui/button";
 import { NumericInput } from "@/components/ui/numeric-input";
 import { QrCodeSvg } from "@/components/ui/qr-code";
 import { createClient } from "@/lib/supabase/client";
-import { formatCurrency, formatDate } from "@/lib/utils";
+import { formatCurrency, formatDate, roundMoney } from "@/lib/utils";
 import { formatEmployeeDisplayName } from "@/lib/arabic";
 import { useRealtimeRefresh } from "@/lib/supabase/realtime";
 import {
@@ -168,8 +168,8 @@ export default function EmployeeAccessManager() {
     setAccountTarget(employee);
     setAccountError("");
     setCompJobTitle(employee.job_title || "");
-    setCompSalary(Number(employee.base_salary || 0));
-    setCompCommission(Number(employee.commission_rate || 0));
+    setCompSalary(roundMoney(employee.base_salary));
+    setCompCommission(roundMoney(employee.commission_rate));
     setLedgerType("SALARY");
     setLedgerAmount(0);
     setLedgerNotes("");
@@ -374,8 +374,8 @@ export default function EmployeeAccessManager() {
               className="grid grid-cols-1 sm:grid-cols-4 gap-3 rounded-xl border bg-gray-50 p-3 items-end"
             >
               <label className="font-bold">المسمى الوظيفي<input value={compJobTitle} onChange={(e) => setCompJobTitle(e.target.value)} className="mt-1 h-9 w-full rounded-lg border bg-white px-2 font-normal" placeholder="سائق / محمل / مبيعات" /></label>
-              <label className="font-bold">الراتب الأساسي (ج.م)<NumericInput min="0" value={compSalary} onChange={(e) => setCompSalary(Number(e.target.value))} className="mt-1 h-9 w-full rounded-lg border bg-white px-2 font-bold" /></label>
-              <label className="font-bold">معدل العمولة / الوحدة<NumericInput min="0" step="0.01" value={compCommission} onChange={(e) => setCompCommission(Number(e.target.value))} className="mt-1 h-9 w-full rounded-lg border bg-white px-2 font-bold" /></label>
+              <label className="font-bold">الراتب الأساسي (ج.م)<NumericInput min="0" step="0.01" value={roundMoney(compSalary)} onChange={(e) => setCompSalary(roundMoney(e.target.value))} className="mt-1 h-9 w-full rounded-lg border bg-white px-2 font-bold" /></label>
+              <label className="font-bold">معدل العمولة / الوحدة<NumericInput min="0" step="0.01" value={roundMoney(compCommission)} onChange={(e) => setCompCommission(roundMoney(e.target.value))} className="mt-1 h-9 w-full rounded-lg border bg-white px-2 font-bold" /></label>
               <Button type="submit" disabled={saving} className="h-9">حفظ الراتب والعمولة</Button>
             </form>
 
@@ -410,7 +410,7 @@ export default function EmployeeAccessManager() {
                   <option value="SETTLEMENT">صرف وتصفية مستحقات (- من الخزينة)</option>
                 </select>
               </label>
-              <label className="font-bold">المبلغ (ج.م)<NumericInput min="0.01" step="0.01" required value={ledgerAmount} onChange={(e) => setLedgerAmount(Number(e.target.value))} className="mt-1 h-9 w-full rounded-lg border bg-white px-2 font-bold" /></label>
+              <label className="font-bold">المبلغ (ج.م)<NumericInput min="0.01" step="0.01" required value={roundMoney(ledgerAmount)} onChange={(e) => setLedgerAmount(roundMoney(e.target.value))} className="mt-1 h-9 w-full rounded-lg border bg-white px-2 font-bold" /></label>
               <label className="font-bold">التاريخ<input type="date" required value={ledgerDate} onChange={(e) => setLedgerDate(e.target.value)} className="mt-1 h-9 w-full rounded-lg border bg-white px-2 font-bold" /></label>
               {(ledgerType === "ADVANCE" || ledgerType === "SETTLEMENT") ? (
                 <label className="font-bold">الخزينة / البنك

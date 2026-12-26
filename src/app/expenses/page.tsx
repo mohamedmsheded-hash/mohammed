@@ -24,7 +24,7 @@ import { AppShell } from "@/components/layout/app-shell";
 import { StatCard } from "@/components/ui/stat-card";
 import { Button } from "@/components/ui/button";
 import { NumericInput } from "@/components/ui/numeric-input";
-import { formatCurrency, formatDate } from "@/lib/utils";
+import { formatCurrency, formatDate, roundMoney } from "@/lib/utils";
 import { createClient } from "@/lib/supabase/client";
 import { useInstantQuery } from "@/lib/cache/use-instant-query";
 import { cancelExpenseAction, createExpenseAction } from "@/server/actions/finance";
@@ -591,8 +591,8 @@ export default function ExpensesPage() {
                     step="0.01"
                     min="0.01"
                     required
-                    value={formData.amount}
-                    onChange={(e) => setFormData({ ...formData, amount: Number(e.target.value) })}
+                    value={roundMoney(formData.amount)}
+                    onChange={(e) => setFormData({ ...formData, amount: roundMoney(e.target.value) })}
                     className="w-full border border-gray-300 rounded-lg p-2.5 text-sm focus:outline-hidden focus:border-primary font-mono font-bold"
                   />
                 </div>

@@ -28,7 +28,7 @@ import { Button } from "@/components/ui/button";
 import { NumericInput } from "@/components/ui/numeric-input";
 import { ProductCombobox, type ComboboxProductItem } from "@/components/ui/product-combobox";
 import { SuccessToast } from "@/components/ui/success-toast";
-import { formatCurrency, formatUnitLabel } from "@/lib/utils";
+import { formatCurrency, formatUnitLabel, roundMoney } from "@/lib/utils";
 import { ARABIC_PLURALS, formatArabicCount, formatEmployeeDisplayName } from "@/lib/arabic";
 import { isProductionRuntime, isTestEntityName, isTestProductRecord } from "@/lib/product-guards";
 import { formatValidPhoneForDisplay } from "@/lib/validation";
@@ -402,7 +402,7 @@ export default function NewSalesInvoicePage() {
         : parentCustomer?.tier === "WHOLESALE"
         ? prod.wholesalePrice
         : prod.defaultPrice;
-    return Number((tierPrice * factor).toFixed(2));
+    return roundMoney(tierPrice * factor);
   };
 
   const handleLoadFromReservation = (res: any) => {
@@ -437,7 +437,7 @@ export default function NewSalesInvoicePage() {
           weightTons: rl.weight_kg ? formatWeightTons(kgToTons(Number(rl.weight_kg))) : "",
           weightKg: rl.weight_kg ? formatWeightKg(Number(rl.weight_kg)) : "",
           lineNotes: rl.line_notes || "",
-          unitPrice: Number(rl.unit_price_snap),
+          unitPrice: roundMoney(rl.unit_price_snap),
           discount: 0,
           isScrap: Boolean(rl.is_scrap),
           scrapReason: rl.scrap_reason || "",
@@ -671,20 +671,20 @@ export default function NewSalesInvoicePage() {
     quantityPrecisionValid,
   });
 
-  const subtotal = lines.reduce(
-    (sum, l) => sum + Math.max(0, l.enteredQty * l.unitPrice - (l.discount || 0)),
+  const subtotal = roundMoney(lines.reduce(
+    (sum, l) => sum + Math.max(0, roundMoney(l.enteredQty * l.unitPrice - (l.discount || 0))),
     0
-  );
+  ));
   const hasRealLineForTotals = hasSalesLineForTotals(lines.map((line) => ({
     productId: line.productId,
     quantity: line.enteredQty,
   })));
-  const taxableAmount = Math.max(0, subtotal - invoiceDiscount);
+  const taxableAmount = Math.max(0, roundMoney(subtotal - invoiceDiscount));
   const companyVatRate = resolveEffectiveVatRate({ vat_rates: companyVatRates }, docDate);
   const invoiceDiscountForTax = Math.min(Math.max(0, invoiceDiscount), Math.max(0, subtotal));
   const vatAmount = docMode === "INVOICE"
-    ? Number(lines.reduce((sum, line) => {
-      const lineAmount = Math.max(0, line.enteredQty * line.unitPrice - (line.discount || 0));
+    ? roundMoney(lines.reduce((sum, line) => {
+      const lineAmount = Math.max(0, roundMoney(line.enteredQty * line.unitPrice - (line.discount || 0)));
       const discountShare = subtotal > 0 ? invoiceDiscountForTax * lineAmount / subtotal : 0;
       const product = availableProducts.find((item) => item.id === line.productId);
       const vatRate = resolveLineVatRate({
@@ -692,15 +692,15 @@ export default function NewSalesInvoicePage() {
         vat_rate_override: product?.vatRateOverride,
       }, companyVatRate);
       return sum + calculateVatAmount(Math.max(0, lineAmount - discountShare), vatRate);
-    }, 0).toFixed(2))
+    }, 0))
     : 0;
-  const totalAmount = Math.max(0, taxableAmount + freightCharge + vatAmount);
-  const cappedPaidAmount = Math.min(Math.max(0, paidAmount), totalAmount);
-  const remainingBalance = Math.max(0, totalAmount - cappedPaidAmount);
+  const totalAmount = Math.max(0, roundMoney(taxableAmount + freightCharge + vatAmount));
+  const cappedPaidAmount = roundMoney(Math.min(Math.max(0, paidAmount), totalAmount));
+  const remainingBalance = Math.max(0, roundMoney(totalAmount - cappedPaidAmount));
 
   useEffect(() => {
     if (docMode === "INVOICE") {
-      if (paymentType === "CASH") setPaidAmount(totalAmount);
+      if (paymentType === "CASH") setPaidAmount(roundMoney(totalAmount));
       else if (paymentType === "CREDIT") setPaidAmount(0);
     } else if (paymentType === "CREDIT") {
       setPaidAmount(0);
@@ -708,7 +708,7 @@ export default function NewSalesInvoicePage() {
   }, [docMode, paymentType, totalAmount]);
 
   useEffect(() => {
-    setPaidAmount((current) => Math.min(Math.max(0, current), totalAmount));
+    setPaidAmount((current) => roundMoney(Math.min(Math.max(0, current), totalAmount)));
   }, [totalAmount]);
 
   const activePayMethod = paymentMethods.find((m) => m.id === selectedPayMethodId);
@@ -1153,7 +1153,7 @@ export default function NewSalesInvoicePage() {
                           : billing.tier === "WHOLESALE"
                           ? prod.wholesalePrice
                           : prod.defaultPrice;
-                      return { ...item, unitPrice: Number((tierPrice * factor).toFixed(2)) };
+                      return { ...item, unitPrice: roundMoney(tierPrice * factor) };
                     })
                   );
                 }
@@ -1402,10 +1402,10 @@ export default function NewSalesInvoicePage() {
                       <NumericInput
                         step="0.5"
                         min="0"
-                        value={line.unitPrice}
+                        value={roundMoney(line.unitPrice)}
                         onChange={(e) =>
                           updateLineField(line.key, {
-                            unitPrice: Number(e.target.value),
+                            unitPrice: roundMoney(e.target.value),
                             customPriceOverride: true,
                           })
                         }
@@ -1486,8 +1486,9 @@ export default function NewSalesInvoicePage() {
                           <label className="block text-[10px] text-gray-500 font-bold mb-0.5">خصم الصنف (ج.م)</label>
                           <NumericInput
                             min="0"
-                            value={line.discount}
-                            onChange={(e) => updateLineField(line.key, { discount: Number(e.target.value) })}
+                            step="0.01"
+                            value={roundMoney(line.discount)}
+                            onChange={(e) => updateLineField(line.key, { discount: roundMoney(e.target.value) })}
                             className="w-full h-8 px-2 bg-white border border-gray-300 rounded-md text-xs font-bold"
                           />
                         </div>
@@ -1533,8 +1534,9 @@ export default function NewSalesInvoicePage() {
                             <label className="block text-[10px] text-gray-500 font-bold mb-0.5">خصم الصنف</label>
                             <NumericInput
                               min="0"
-                              value={line.discount}
-                              onChange={(e) => updateLineField(line.key, { discount: Number(e.target.value) })}
+                              step="0.01"
+                              value={roundMoney(line.discount)}
+                              onChange={(e) => updateLineField(line.key, { discount: roundMoney(e.target.value) })}
                               className="w-full h-7 px-2 bg-white border border-gray-300 rounded-md text-xs font-bold"
                             />
                           </div>
@@ -1589,7 +1591,7 @@ export default function NewSalesInvoicePage() {
                   onClick={() => {
                     setPaymentType(pt);
                     if (docMode === "RESERVATION") {
-                      setPaidAmount(pt === "CASH" ? totalAmount : 0);
+                      setPaidAmount(pt === "CASH" ? roundMoney(totalAmount) : 0);
                     }
                   }}
                   className={`py-2 px-3 rounded-lg text-xs font-bold border transition-all ${
@@ -1644,11 +1646,12 @@ export default function NewSalesInvoicePage() {
 
                 <div>
                   <label className="block text-[11px] font-bold text-muted mb-1">المبلغ المدفوع الآن (ج.م)</label>
-                    <NumericInput
+                  <NumericInput
                     min="0"
-                    max={totalAmount}
-                    value={cappedPaidAmount}
-                    onChange={(e) => setPaidAmount(Number(e.target.value))}
+                    step="0.01"
+                    max={roundMoney(totalAmount)}
+                    value={roundMoney(cappedPaidAmount)}
+                    onChange={(e) => setPaidAmount(roundMoney(e.target.value))}
                     className="w-full h-10 px-3 bg-white border border-border rounded-element text-sm font-black"
                   />
                 </div>
@@ -1724,6 +1727,7 @@ export default function NewSalesInvoicePage() {
                       placeholder="اتركه فارغاً للحساب التلقائي"
                       value={contractorCommissionOverride}
                       onChange={(e) => setContractorCommissionOverride(e.target.value)}
+                      onBlur={() => setContractorCommissionOverride((v) => v.trim() ? String(roundMoney(v)) : "")}
                       className="w-full h-9 px-2 bg-white border rounded-lg font-bold"
                     />
                   </div>
@@ -1759,8 +1763,9 @@ export default function NewSalesInvoicePage() {
                 <span className="font-bold text-muted">خصم إضافي على الفاتورة:</span>
                   <NumericInput
                   min="0"
-                  value={invoiceDiscount}
-                  onChange={(e) => setInvoiceDiscount(Number(e.target.value))}
+                  step="0.01"
+                  value={roundMoney(invoiceDiscount)}
+                  onChange={(e) => setInvoiceDiscount(roundMoney(e.target.value))}
                   className="w-28 h-8 px-2 text-center border border-border rounded-lg font-bold"
                 />
               </div>
@@ -1772,8 +1777,9 @@ export default function NewSalesInvoicePage() {
                 </span>
                   <NumericInput
                   min="0"
-                  value={freightCharge}
-                  onChange={(e) => setFreightCharge(Number(e.target.value))}
+                  step="0.01"
+                  value={roundMoney(freightCharge)}
+                  onChange={(e) => setFreightCharge(roundMoney(e.target.value))}
                   className="w-28 h-8 px-2 text-center border border-border rounded-lg font-bold"
                 />
               </div>

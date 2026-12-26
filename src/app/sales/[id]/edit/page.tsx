@@ -7,7 +7,7 @@ import { ArrowRight, PlusCircle, Trash2, Save, AlertTriangle } from "lucide-reac
 import { AppShell } from "@/components/layout/app-shell";
 import { Button } from "@/components/ui/button";
 import { NumericInput } from "@/components/ui/numeric-input";
-import { formatCurrency } from "@/lib/utils";
+import { formatCurrency, roundMoney } from "@/lib/utils";
 import { createClient } from "@/lib/supabase/client";
 import { editSalesInvoiceAction, approveSalesInvoice } from "@/server/actions/sales";
 import { calculateVatAmount, resolveEffectiveVatRate, resolveLineVatRate, type VatRateEntry } from "@/lib/sales-tax";
@@ -74,9 +74,9 @@ export default function EditSalesInvoicePage() {
         setWarehouseId(inv.warehouse_id);
         setInvoiceDate(inv.invoice_date);
         setPaymentType(inv.payment_type || "CASH");
-        setDiscountAmount(Number(inv.discount_amount || 0));
-        setFreightCharge(Number(inv.freight_charge || 0));
-        setPaidAmount(Number(Number(inv.paid_amount || 0).toFixed(2)));
+        setDiscountAmount(roundMoney(inv.discount_amount));
+        setFreightCharge(roundMoney(inv.freight_charge));
+        setPaidAmount(roundMoney(inv.paid_amount));
         setNotes(inv.notes || "");
 
         const activeLines = (inv.sales_invoice_lines || []).filter((l: any) => !l.is_superseded);
@@ -90,8 +90,8 @@ export default function EditSalesInvoicePage() {
             entered_quantity: Number(l.entered_quantity),
             entered_unit_id: l.entered_unit_id,
             conversion_factor: Number(l.conversion_factor || 1),
-            unit_price: Number(l.unit_price_snap),
-            line_discount: Number(l.line_discount || 0),
+            unit_price: roundMoney(l.unit_price_snap),
+            line_discount: roundMoney(l.line_discount),
             bars_count: l.bars_count ? String(l.bars_count) : "",
             weight_kg: l.weight_kg ? String(l.weight_kg) : "",
             weight_tons: l.weight_kg ? String(kgToTons(Number(l.weight_kg))) : "",
@@ -106,20 +106,20 @@ export default function EditSalesInvoicePage() {
     if (invoiceId) void load();
   }, [invoiceId]);
 
-  const subtotal = lines.reduce(
-    (s, l) => s + Math.max(0, l.entered_quantity * l.unit_price - (l.line_discount || 0)),
+  const subtotal = roundMoney(lines.reduce(
+    (s, l) => s + Math.max(0, roundMoney(l.entered_quantity * l.unit_price - (l.line_discount || 0))),
     0
-  );
+  ));
   const discountForTax = Math.min(Math.max(0, discountAmount), Math.max(0, subtotal));
   const companyVatRate = resolveEffectiveVatRate({ vat_rates: companyVatRates }, invoiceDate);
-  const taxAmount = Number(lines.reduce((sum, line) => {
-    const lineAmount = Math.max(0, line.entered_quantity * line.unit_price - (line.line_discount || 0));
+  const taxAmount = roundMoney(lines.reduce((sum, line) => {
+    const lineAmount = Math.max(0, roundMoney(line.entered_quantity * line.unit_price - (line.line_discount || 0)));
     const discountShare = subtotal > 0 ? discountForTax * lineAmount / subtotal : 0;
     const product = products.find((item) => item.id === line.product_id);
     const rate = resolveLineVatRate(product || {}, companyVatRate);
     return sum + calculateVatAmount(Math.max(0, lineAmount - discountShare), rate);
-  }, 0).toFixed(2));
-  const total = Math.max(0, subtotal - discountAmount + freightCharge + taxAmount);
+  }, 0));
+  const total = Math.max(0, roundMoney(subtotal - discountAmount + freightCharge + taxAmount));
 
   const saveEdit = async (approveAfterSave: boolean) => {
     setFormError(null);
@@ -141,7 +141,7 @@ export default function EditSalesInvoicePage() {
         payment_type: paymentType,
         discount_amount: discountAmount,
         freight_charge: freightCharge,
-        paid_amount: Number(Number(paidAmount || 0).toFixed(2)),
+        paid_amount: roundMoney(paidAmount),
         notes,
         lines: lines.map((l) => ({
           product_id: l.product_id,
@@ -245,7 +245,7 @@ export default function EditSalesInvoicePage() {
                     entered_quantity: 1,
                     entered_unit_id: first.base_unit_id,
                     conversion_factor: 1,
-                    unit_price: Number(first.current_sale_price),
+                    unit_price: roundMoney(first.current_sale_price),
                     line_discount: 0,
                     bars_count: "",
                     weight_kg: "",
@@ -272,7 +272,7 @@ export default function EditSalesInvoicePage() {
                   onChange={(e) => {
                     const p = products.find((x) => x.id === e.target.value);
                     const firstSz = productSizes.find((s) => s.product_id === e.target.value);
-                    setLines((prev) => prev.map((row) => row.key === l.key ? { ...row, product_id: e.target.value, product_size_id: firstSz?.id || "", size_label_snap: firstSz?.size_label || "", entered_unit_id: p?.base_unit_id || row.entered_unit_id, unit_price: Number(p?.current_sale_price || row.unit_price) } : row));
+                    setLines((prev) => prev.map((row) => row.key === l.key ? { ...row, product_id: e.target.value, product_size_id: firstSz?.id || "", size_label_snap: firstSz?.size_label || "", entered_unit_id: p?.base_unit_id || row.entered_unit_id, unit_price: roundMoney(p?.current_sale_price ?? row.unit_price) } : row));
                   }}
                   className="w-full h-9 px-2 bg-white border rounded-lg font-bold"
                 >
@@ -377,8 +377,8 @@ export default function EditSalesInvoicePage() {
                 <label className="block text-[10px] text-muted font-bold mb-1">السعر</label>
                 <NumericInput
                   step="0.5"
-                  value={l.unit_price}
-                  onChange={(e) => setLines((prev) => prev.map((r) => r.key === l.key ? { ...r, unit_price: Number(e.target.value), custom_price_override: true } : r))}
+                  value={roundMoney(l.unit_price)}
+                  onChange={(e) => setLines((prev) => prev.map((r) => r.key === l.key ? { ...r, unit_price: roundMoney(e.target.value), custom_price_override: true } : r))}
                   className="w-full h-9 px-2 bg-white border rounded-lg text-center font-bold"
                 />
               </div>
@@ -387,8 +387,8 @@ export default function EditSalesInvoicePage() {
                 <NumericInput
                   step="0.5"
                   min="0"
-                  value={l.line_discount || 0}
-                  onChange={(e) => setLines((prev) => prev.map((r) => r.key === l.key ? { ...r, line_discount: Math.max(0, Number(e.target.value)) } : r))}
+                  value={roundMoney(l.line_discount || 0)}
+                  onChange={(e) => setLines((prev) => prev.map((r) => r.key === l.key ? { ...r, line_discount: Math.max(0, roundMoney(e.target.value)) } : r))}
                   className="w-full h-9 px-2 bg-white border rounded-lg text-center font-bold"
                 />
               </div>
@@ -421,15 +421,15 @@ export default function EditSalesInvoicePage() {
             <div className="grid grid-cols-3 gap-2">
               <div>
                 <label className="block text-[11px] font-bold mb-1">الخصم</label>
-                <NumericInput value={discountAmount} onChange={(e) => setDiscountAmount(Number(e.target.value))} className="w-full h-9 px-2 border rounded-lg text-xs font-bold" />
+                <NumericInput step="0.01" value={roundMoney(discountAmount)} onChange={(e) => setDiscountAmount(roundMoney(e.target.value))} className="w-full h-9 px-2 border rounded-lg text-xs font-bold" />
               </div>
               <div>
                 <label className="block text-[11px] font-bold mb-1">النولون</label>
-                <NumericInput value={freightCharge} onChange={(e) => setFreightCharge(Number(e.target.value))} className="w-full h-9 px-2 border rounded-lg text-xs font-bold" />
+                <NumericInput step="0.01" value={roundMoney(freightCharge)} onChange={(e) => setFreightCharge(roundMoney(e.target.value))} className="w-full h-9 px-2 border rounded-lg text-xs font-bold" />
               </div>
               <div>
                 <label className="block text-[11px] font-bold mb-1">المدفوع</label>
-                <NumericInput value={paidAmount} onChange={(e) => setPaidAmount(Number(e.target.value))} className="w-full h-9 px-2 border rounded-lg text-xs font-bold" />
+                <NumericInput step="0.01" value={roundMoney(paidAmount)} onChange={(e) => setPaidAmount(roundMoney(e.target.value))} className="w-full h-9 px-2 border rounded-lg text-xs font-bold" />
               </div>
             </div>
             <div>

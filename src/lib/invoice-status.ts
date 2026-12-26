@@ -1,3 +1,5 @@
+import { roundMoney } from "@/lib/utils";
+
 export function isFinalizedInvoiceStatus(status: string): boolean {
   return status === "APPROVED" || status === "COMPLETED";
 }
@@ -25,11 +27,6 @@ export interface InvoiceReturnSummary {
   cashReturnedAmount: number;
   netTotalAfterReturns: number;
   netRemainingDue: number;
-}
-
-function roundMoney(val: number): number {
-  if (!Number.isFinite(val)) return 0;
-  return Number(val.toFixed(2));
 }
 
 /**

@@ -17,7 +17,7 @@ import { Button } from "@/components/ui/button";
 import { NumericInput } from "@/components/ui/numeric-input";
 import { PanelDialog } from "@/components/ui/panel-dialog";
 import { QrCodeSvg } from "@/components/ui/qr-code";
-import { formatCurrency, formatDate, formatUnitLabel } from "@/lib/utils";
+import { formatCurrency, formatDate, formatUnitLabel, roundMoney } from "@/lib/utils";
 import { normalizeCompanyName, translatePaymentMethod } from "@/lib/arabic";
 import { computeInvoiceReturnSummary } from "@/lib/invoice-status";
 import { buildWhatsAppUrl, formatInvoiceWhatsAppMessage } from "@/lib/whatsapp";
@@ -99,7 +99,7 @@ export default function InvoiceDetailPrintPage() {
         salesReturns: returnData || [],
       });
       setInvoice(inv);
-      setPayAmount(loadedSummary.netRemainingDue);
+      setPayAmount(roundMoney(loadedSummary.netRemainingDue));
       setOrg(orgData);
       setReceipts(recData || []);
       setSalesReturns(returnData || []);
@@ -171,15 +171,15 @@ export default function InvoiceDetailPrintPage() {
         paid_amount: invoice.paid_amount,
         salesReturns,
       });
-      const nextPaid = Number((Number(invoice.paid_amount || 0) + Number(payAmount)).toFixed(2));
-      const nextRem = Math.max(0, Number((currentSummary.netTotalAfterReturns - nextPaid).toFixed(2)));
+      const nextPaid = roundMoney(Number(invoice.paid_amount || 0) + Number(payAmount));
+      const nextRem = Math.max(0, roundMoney(currentSummary.netTotalAfterReturns - nextPaid));
       const msg = recRes.verificationStatus === "PENDING_REVIEW"
         ? `تم تسجيل إيصال الدفع ${recRes.receiptNumber} بقيمة ${formatCurrency(payAmount)} وهو قيد المراجعة.`
         : `تم إصدار إيصال الاستلام ${recRes.receiptNumber} بقيمة ${formatCurrency(payAmount)}. المدفوع الآن: ${formatCurrency(nextPaid)} — المتبقي: ${formatCurrency(nextRem)}.`;
 
       if (recRes.verificationStatus !== "PENDING_REVIEW") {
         setInvoice((prev: any) => prev ? { ...prev, paid_amount: nextPaid, remaining_balance: nextRem } : prev);
-        setPayAmount(nextRem);
+        setPayAmount(roundMoney(nextRem));
       }
       setReceipts((prev) => [{
         id: recRes.voucherId,
@@ -357,7 +357,7 @@ export default function InvoiceDetailPrintPage() {
           )}
 
           {invoice.status !== "CANCELLED" && netRemainingDue > 0 && (
-            <Button size="sm" variant="dark" onClick={() => { setPayAmount(netRemainingDue); setShowPayModal(true); }}>
+            <Button size="sm" variant="dark" onClick={() => { setPayAmount(roundMoney(netRemainingDue)); setShowPayModal(true); }}>
               <Wallet className="w-4 h-4" />
               <span>إيصال دفعة</span>
             </Button>
@@ -772,10 +772,10 @@ export default function InvoiceDetailPrintPage() {
               <label className="block text-xs font-bold mb-1">المبلغ المدفوع الآن</label>
               <NumericInput
                 step="0.01"
-                max={netRemainingDue}
+                max={roundMoney(netRemainingDue)}
                 required
-                value={payAmount}
-                onChange={(e) => setPayAmount(Number(e.target.value))}
+                value={roundMoney(payAmount)}
+                onChange={(e) => setPayAmount(roundMoney(e.target.value))}
                 className="w-full h-10 px-3 border rounded-lg font-extrabold"
               />
             </div>

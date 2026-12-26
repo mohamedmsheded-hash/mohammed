@@ -19,7 +19,7 @@ import {
 import { AppShell } from "@/components/layout/app-shell";
 import { Button } from "@/components/ui/button";
 import { NumericInput } from "@/components/ui/numeric-input";
-import { formatCurrency } from "@/lib/utils";
+import { formatCurrency, roundMoney } from "@/lib/utils";
 import { validateDocumentDate } from "@/lib/validation";
 import { isProductionRuntime, isTestEntityName, isTestProductRecord } from "@/lib/product-guards";
 import { createClient } from "@/lib/supabase/client";
@@ -164,9 +164,9 @@ export default function NewGoodsReceiptPage() {
   const weightMismatchWarning = netWeightCalculated > 0 && totalLinesWeightKg > netWeightCalculated * 1.05
     ? `تحذير: إجمالي وزن البضاعة (${totalLinesWeightKg.toLocaleString("en-US")} كجم) يتجاوز الوزن الصافي المسجل على البسكول (${netWeightCalculated.toLocaleString("en-US")} كجم).`
     : "";
-  const baseMaterialsTotal = lines.reduce((sum, l) => sum + l.total, 0);
-  const totalLandedExpenses = freightAmount + unloadingAmount + weighingAmount;
-  const totalLandedCost = baseMaterialsTotal + totalLandedExpenses;
+  const baseMaterialsTotal = roundMoney(lines.reduce((sum, l) => sum + l.total, 0));
+  const totalLandedExpenses = roundMoney(freightAmount + unloadingAmount + weighingAmount);
+  const totalLandedCost = roundMoney(baseMaterialsTotal + totalLandedExpenses);
 
   const totalQuantity = lines.reduce((sum, l) => sum + l.quantity, 0);
   const extraCostPerUnit = totalQuantity > 0 ? totalLandedExpenses / totalQuantity : 0;
@@ -238,7 +238,7 @@ export default function NewGoodsReceiptPage() {
           return {
             ...l,
             [field]: val,
-            total: qty * price,
+            total: roundMoney(qty * price),
           };
         }
         return l;
@@ -561,7 +561,7 @@ export default function NewGoodsReceiptPage() {
                                 : nextKg > 0
                                   ? kgToTons(nextKg)
                                   : item.weightTons;
-                              return { ...item, quantity: qty, weightTons: nextTons, weightKg: nextKg, total: Number((qty * item.unitPrice).toFixed(2)) };
+                              return { ...item, quantity: qty, weightTons: nextTons, weightKg: nextKg, total: roundMoney(qty * item.unitPrice) };
                             }));
                           }}
                           className="w-full bg-[#f8fafc] border border-border rounded-element p-1.5 text-xs font-bold text-foreground outline-none focus:border-brand"
@@ -580,7 +580,7 @@ export default function NewGoodsReceiptPage() {
                               setLines((curr) => curr.map((item) => {
                                 if (item.key !== line.key) return item;
                                 const qty = item.unitCode === "TON" ? tons : item.unitCode === "KG" ? kg : item.quantity;
-                                return { ...item, weightTons: tons, weightKg: kg, quantity: qty, total: Number((qty * item.unitPrice).toFixed(2)) };
+                                return { ...item, weightTons: tons, weightKg: kg, quantity: qty, total: roundMoney(qty * item.unitPrice) };
                               }));
                             }}
                             className="w-full bg-white border border-border rounded p-1 text-[11px] font-bold text-center"
@@ -596,7 +596,7 @@ export default function NewGoodsReceiptPage() {
                               setLines((curr) => curr.map((item) => {
                                 if (item.key !== line.key) return item;
                                 const qty = item.unitCode === "TON" ? tons : item.unitCode === "KG" ? kg : item.quantity;
-                                return { ...item, weightTons: tons, weightKg: kg, quantity: qty, total: Number((qty * item.unitPrice).toFixed(2)) };
+                                return { ...item, weightTons: tons, weightKg: kg, quantity: qty, total: roundMoney(qty * item.unitPrice) };
                               }));
                             }}
                             className="w-full bg-white border border-border rounded p-1 text-[11px] font-bold text-center"
@@ -608,12 +608,12 @@ export default function NewGoodsReceiptPage() {
                         <NumericInput
                           step="0.01"
                           min="0"
-                          value={line.unitPrice}
+                          value={roundMoney(line.unitPrice)}
                           onChange={(e) =>
                             handleQtyPriceChange(
                               line.key,
                               "unitPrice",
-                              parseFloat(e.target.value) || 0
+                              roundMoney(e.target.value)
                             )
                           }
                           className="w-full bg-[#f8fafc] border border-border rounded-element p-1.5 text-xs font-bold text-foreground outline-none focus:border-brand"
@@ -720,8 +720,9 @@ export default function NewGoodsReceiptPage() {
                 </label>
                 <NumericInput
                   min="0"
-                  value={freightAmount}
-                  onChange={(e) => setFreightAmount(parseFloat(e.target.value) || 0)}
+                  step="0.01"
+                  value={roundMoney(freightAmount)}
+                  onChange={(e) => setFreightAmount(roundMoney(e.target.value))}
                   className="w-full bg-[#f8fafc] border border-border rounded-element p-2 text-xs font-bold text-foreground outline-none focus:border-brand"
                 />
               </div>
@@ -732,8 +733,9 @@ export default function NewGoodsReceiptPage() {
                 </label>
                 <NumericInput
                   min="0"
-                  value={unloadingAmount}
-                  onChange={(e) => setUnloadingAmount(parseFloat(e.target.value) || 0)}
+                  step="0.01"
+                  value={roundMoney(unloadingAmount)}
+                  onChange={(e) => setUnloadingAmount(roundMoney(e.target.value))}
                   className="w-full bg-[#f8fafc] border border-border rounded-element p-2 text-xs font-bold text-foreground outline-none focus:border-brand"
                 />
               </div>
@@ -744,8 +746,9 @@ export default function NewGoodsReceiptPage() {
                 </label>
                 <NumericInput
                   min="0"
-                  value={weighingAmount}
-                  onChange={(e) => setWeighingAmount(parseFloat(e.target.value) || 0)}
+                  step="0.01"
+                  value={roundMoney(weighingAmount)}
+                  onChange={(e) => setWeighingAmount(roundMoney(e.target.value))}
                   className="w-full bg-[#f8fafc] border border-border rounded-element p-2 text-xs font-bold text-foreground outline-none focus:border-brand"
                 />
               </div>

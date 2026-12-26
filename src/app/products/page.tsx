@@ -6,7 +6,7 @@ import { Package, PlusCircle, Search, Edit3, History, X, PowerOff, Percent, Tras
 import { AppShell } from "@/components/layout/app-shell";
 import { Button } from "@/components/ui/button";
 import { NumericInput } from "@/components/ui/numeric-input";
-import { formatCurrency, formatDate } from "@/lib/utils";
+import { formatCurrency, formatDate, roundMoney } from "@/lib/utils";
 import { createClient } from "@/lib/supabase/client";
 import { useInstantQuery } from "@/lib/cache/use-instant-query";
 import { deactivateProductAction, reactivateProductAction, deleteProductAction, getProductRelationsSummaryAction, updateProductPriceAction, createProductAction, updateProductTaxAction, saveProductSizeAction, deleteProductSizeAction, updateBrandBagWeightAction, updateProductSettingsAction } from "@/server/actions/products";
@@ -297,7 +297,7 @@ export default function ProductsPage() {
                   <p className="mt-1 text-[11px] text-muted">{p.code} · {p.category?.name_ar || "-"}</p>
                 </div>
                 <div className="flex shrink-0 items-center gap-1">
-                  {canEditPrices && <Button size="sm" variant="soft" className="h-8 w-8 px-0" title={`تحديث سعر ${p.name_ar}`} aria-label={`تحديث سعر ${p.name_ar}`} onClick={() => { setPriceModalProduct(p); setPriceType("SALE_PRICE"); setNewPriceVal(Number(p.current_sale_price)); setPriceExpectedOld(Number(p.current_sale_price)); setPriceExpectedUpdatedAt(p.updated_at); setPriceModalError(""); }}><Edit3 className="h-4 w-4" /></Button>}
+                  {canEditPrices && <Button size="sm" variant="soft" className="h-8 w-8 px-0" title={`تحديث سعر ${p.name_ar}`} aria-label={`تحديث سعر ${p.name_ar}`} onClick={() => { setPriceModalProduct(p); setPriceType("SALE_PRICE"); setNewPriceVal(roundMoney(p.current_sale_price)); setPriceExpectedOld(roundMoney(p.current_sale_price)); setPriceExpectedUpdatedAt(p.updated_at); setPriceModalError(""); }}><Edit3 className="h-4 w-4" /></Button>}
                   <Button size="sm" variant="outline" className="h-8 w-8 px-0" title={`سجل أسعار ${p.name_ar}`} aria-label={`سجل أسعار ${p.name_ar}`} onClick={() => setHistoryModalProduct(p)}><History className="h-4 w-4" /></Button>
                   {canEditPrices && <Button size="sm" variant="outline" className="h-8 w-8 px-0" title={`ضريبة ${p.name_ar}`} aria-label={`ضريبة ${p.name_ar}`} onClick={() => { setTaxModalProduct(p); setTaxForm({ vat_exempt: Boolean(p.vat_exempt), vat_rate_override: p.vat_rate_override == null ? "" : String(p.vat_rate_override) }); }}><Percent className="h-4 w-4" /></Button>}
                   {canDeactivateProducts && p.is_active !== false && <Button size="sm" variant="destructive" className="h-8 w-8 px-0" title={`إيقاف ${p.name_ar}`} aria-label={`إيقاف ${p.name_ar}`} onClick={async () => { if (!confirm(`إيقاف الصنف ${p.name_ar}؟ ستبقى الفواتير والحركات السابقة محفوظة.`)) return; try { const result = await deactivateProductAction(p.id); await refresh(true); alert(result.message || "تم إيقاف الصنف بنجاح مع الاحتفاظ بسجله التاريخي."); } catch (error) { alert(error instanceof Error ? error.message : "تعذر إيقاف الصنف."); } }}><PowerOff className="h-4 w-4" /></Button>}
@@ -392,8 +392,8 @@ export default function ProductsPage() {
                       onClick={() => {
                         setPriceModalProduct(p);
                         setPriceType("SALE_PRICE");
-                        setNewPriceVal(Number(p.current_sale_price));
-                        setPriceExpectedOld(Number(p.current_sale_price));
+                        setNewPriceVal(roundMoney(p.current_sale_price));
+                        setPriceExpectedOld(roundMoney(p.current_sale_price));
                         setPriceExpectedUpdatedAt(p.updated_at);
                         setPriceModalError("");
                       }}
@@ -658,7 +658,7 @@ export default function ProductsPage() {
                     VIP_PRICE: "vip_price",
                     REPLACEMENT_COST: "replacement_cost",
                   };
-                  const loadedVal = Number(priceModalProduct[fieldMap[nextType]] || 0);
+                  const loadedVal = roundMoney(priceModalProduct[fieldMap[nextType]] || 0);
                   setNewPriceVal(loadedVal);
                   setPriceExpectedOld(loadedVal);
                 }}
@@ -672,7 +672,7 @@ export default function ProductsPage() {
             </div>
             <div>
               <label className="block font-bold mb-1">السعر الجديد</label>
-              <NumericInput step="0.5" required value={newPriceVal} onChange={(e) => setNewPriceVal(Number(e.target.value))} className="w-full h-10 px-3 border rounded-lg font-black" />
+              <NumericInput step="0.5" required value={roundMoney(newPriceVal)} onChange={(e) => setNewPriceVal(roundMoney(e.target.value))} className="w-full h-10 px-3 border rounded-lg font-black" />
             </div>
             <div>
               <label className="block font-bold mb-1">السبب *</label>
@@ -1113,9 +1113,9 @@ export default function ProductsPage() {
                   required
                   min="0"
                   step="0.01"
-                  value={newProd.current_sale_price}
+                  value={roundMoney(newProd.current_sale_price)}
                   onChange={(e) => {
-                    setNewProd({ ...newProd, current_sale_price: Number(e.target.value) });
+                    setNewProd({ ...newProd, current_sale_price: roundMoney(e.target.value) });
                     if (addProductFieldErrors.current_sale_price) setAddProductFieldErrors((prev) => ({ ...prev, current_sale_price: undefined }));
                   }}
                   aria-invalid={!!addProductFieldErrors.current_sale_price}
@@ -1125,15 +1125,15 @@ export default function ProductsPage() {
               </div>
               <div>
                 <label className="block font-bold mb-1">سعر المقاول / الجملة (اختياري)</label>
-                <NumericInput min="0" step="0.01" placeholder="تلقائي إذا تُرك 0" value={newProd.wholesale_price} onChange={(e) => setNewProd({ ...newProd, wholesale_price: Number(e.target.value) })} className="w-full h-9 px-2 border rounded-lg font-bold" />
+                <NumericInput min="0" step="0.01" placeholder="تلقائي إذا تُرك 0" value={roundMoney(newProd.wholesale_price)} onChange={(e) => setNewProd({ ...newProd, wholesale_price: roundMoney(e.target.value) })} className="w-full h-9 px-2 border rounded-lg font-bold" />
               </div>
               <div>
                 <label className="block font-bold mb-1">سعر VIP (اختياري)</label>
-                <NumericInput min="0" step="0.01" placeholder="تلقائي إذا تُرك 0" value={newProd.vip_price} onChange={(e) => setNewProd({ ...newProd, vip_price: Number(e.target.value) })} className="w-full h-9 px-2 border rounded-lg font-bold" />
+                <NumericInput min="0" step="0.01" placeholder="تلقائي إذا تُرك 0" value={roundMoney(newProd.vip_price)} onChange={(e) => setNewProd({ ...newProd, vip_price: roundMoney(e.target.value) })} className="w-full h-9 px-2 border rounded-lg font-bold" />
               </div>
               <div>
                 <label className="block font-bold mb-1">تكلفة التوريد الحالية</label>
-                <NumericInput required min="0" step="0.01" value={newProd.replacement_cost} onChange={(e) => setNewProd({ ...newProd, replacement_cost: Number(e.target.value) })} className="w-full h-9 px-2 border rounded-lg font-bold" />
+                <NumericInput required min="0" step="0.01" value={roundMoney(newProd.replacement_cost)} onChange={(e) => setNewProd({ ...newProd, replacement_cost: roundMoney(e.target.value) })} className="w-full h-9 px-2 border rounded-lg font-bold" />
               </div>
               <label className="col-span-2 flex items-center gap-2 font-bold">
                 <input type="checkbox" checked={newProd.vat_exempt} onChange={(event) => setNewProd({ ...newProd, vat_exempt: event.target.checked })} />

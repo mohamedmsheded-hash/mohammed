@@ -7,7 +7,7 @@ import { AppShell } from "@/components/layout/app-shell";
 import { StatCard } from "@/components/ui/stat-card";
 import { Button } from "@/components/ui/button";
 import { NumericInput } from "@/components/ui/numeric-input";
-import { formatCurrency, formatDate } from "@/lib/utils";
+import { formatCurrency, formatDate, roundMoney } from "@/lib/utils";
 import { createClient } from "@/lib/supabase/client";
 import { useRealtimeRefresh } from "@/lib/supabase/realtime";
 import { useShell } from "@/components/layout/shell-context";
@@ -196,7 +196,7 @@ export default function ContractorsPage() {
                       variant="default"
                       onClick={() => {
                         setSettleTarget(c);
-                        setSettleAmount(Math.max(0, Number(c.current_balance || 0)));
+                        setSettleAmount(roundMoney(Math.max(0, Number(c.current_balance || 0))));
                         setSettleNotes("");
                         setErrorMsg("");
                       }}
@@ -299,7 +299,7 @@ export default function ContractorsPage() {
                           variant="default"
                           onClick={() => {
                             setSettleTarget(c);
-                            setSettleAmount(Math.max(0, Number(c.current_balance || 0)));
+                            setSettleAmount(roundMoney(Math.max(0, Number(c.current_balance || 0))));
                             setSettleNotes("");
                             setErrorMsg("");
                           }}
@@ -405,7 +405,7 @@ export default function ContractorsPage() {
               </div>
               <div>
                 <label className="block font-bold mb-1">{formData.commission_type === "PERCENT" ? "النسبة (%)" : "المبلغ (ج.م)"}</label>
-                <NumericInput min="0" step="0.01" required value={formData.commission_value} onChange={(e) => setFormData({ ...formData, commission_value: Number(e.target.value) })} className="w-full h-9 px-3 border rounded-lg font-bold" />
+                <NumericInput min="0" step="0.01" required value={roundMoney(formData.commission_value)} onChange={(e) => setFormData({ ...formData, commission_value: roundMoney(e.target.value) })} className="w-full h-9 px-3 border rounded-lg font-bold" />
               </div>
               <div className="col-span-2">
                 <label className="block font-bold mb-1">ملاحظات</label>
@@ -473,7 +473,7 @@ export default function ContractorsPage() {
             <div className="grid grid-cols-2 gap-2">
               <div>
                 <label className="block font-bold mb-1">المبلغ المصروف</label>
-                <NumericInput min="0.01" step="0.01" required value={settleAmount} onChange={(e) => setSettleAmount(Number(e.target.value))} className="w-full h-9 px-2 border rounded-lg font-black" />
+                <NumericInput min="0.01" step="0.01" required value={roundMoney(settleAmount)} onChange={(e) => setSettleAmount(roundMoney(e.target.value))} className="w-full h-9 px-2 border rounded-lg font-black" />
               </div>
               <div>
                 <label className="block font-bold mb-1">التاريخ</label>

@@ -25,10 +25,17 @@ import { Button } from "@/components/ui/button";
 import { NumericInput } from "@/components/ui/numeric-input";
 import { PanelDialog } from "@/components/ui/panel-dialog";
 import { StatusBadge } from "@/components/ui/status-badge";
-import { formatNumber, formatDate, formatCurrency } from "@/lib/utils";
-import { createDeliveryOrder, updateDeliveryStatus, createDriverAction, createVehicleAction } from "@/server/actions/delivery";
+import { formatNumber, formatDate, formatCurrency, roundMoney } from "@/lib/utils";
+import {
+  createDeliveryOrder,
+  updateDeliveryStatus,
+  createDriverAction,
+  createVehicleAction,
+  getDeliveryWorkspaceAction,
+  getDeliveryInvoiceLinesAction,
+  type DeliveryInvoiceLineOption,
+} from "@/server/actions/delivery";
 import { upsertDeliveryTargetAction, settleDeliveryTargetAction } from "@/server/actions/employees";
-import { createClient } from "@/lib/supabase/client";
 import { useShell } from "@/components/layout/shell-context";
 import { hasPermission } from "@/lib/auth/permissions";
 
@@ -57,7 +64,7 @@ interface InvoiceOption {
   id: string;
   invoice_number: string;
   customer_name_snap: string;
-  lines: Array<{ id: string; product_name_snap: string; entered_quantity: number; entered_unit_id: string }>;
+  lines?: DeliveryInvoiceLineOption[];
 }
 interface VehicleOption { id: string; plate_number: string; model: string }
 interface DriverOption { id: string; name_ar: string }
@@ -79,12 +86,16 @@ export default function DeliveryPage() {
   const [deliveryError, setDeliveryError] = useState("");
   const [newOrderError, setNewOrderError] = useState("");
   const [actionLoading, setActionLoading] = useState(false);
+  const [workspaceLoading, setWorkspaceLoading] = useState(true);
+  const [loadError, setLoadError] = useState("");
+  const [loadingInvoiceLines, setLoadingInvoiceLines] = useState(false);
+  const [modalInvoiceLines, setModalInvoiceLines] = useState<DeliveryInvoiceLineOption[]>([]);
   const [deliveryTab, setDeliveryTab] = useState<"ORDERS" | "FLEET" | "TARGETS">("ORDERS");
   const [driverForm, setDriverForm] = useState({ name_ar: "", phone: "", license_number: "" });
   const [vehicleForm, setVehicleForm] = useState({ plate_number: "", model: "", max_payload_tons: 10 });
   const [fleetMessage, setFleetMessage] = useState<{ type: "ok" | "err"; text: string } | null>(null);
   const [targetMonth, setTargetMonth] = useState(() => new Date().toISOString().slice(0, 7));
-  const [staffMembers, setStaffMembers] = useState<Array<{ id: string; full_name: string; role_code: string }>>([]);
+  const [staffMembers, setStaffMembers] = useState<Array<{ id: string; full_name: string; role_code: string; role_label_ar: string }>>([]);
   const [deliveryTargets, setDeliveryTargets] = useState<any[]>([]);
   const [deliveredByEmp, setDeliveredByEmp] = useState<Record<string, { invoicesCount: number; totalQty: number; totalTons: number }>>({});
   const [targetForm, setTargetForm] = useState({
@@ -124,90 +135,27 @@ export default function DeliveryPage() {
 
   const loadDeliveryWorkspace = async (monthOverride?: string) => {
     const activeMonth = monthOverride || targetMonth;
-    const supabase = createClient();
-    const [deliveryResult, invoiceResult, vehicleResult, driverResult, staffResult, targetsResult] = await Promise.all([
-      supabase.from("delivery_orders").select("id,delivery_number,destination_address,recipient_phone,status,dispatched_at,delivered_at,proof_of_delivery_url,notes,invoice:sales_invoices(invoice_number,customer_name_snap),vehicle:vehicles(plate_number,model,max_payload_tons),driver:drivers(name_ar,phone),lines:delivery_order_lines(quantity_to_deliver,unit:units(name_ar),product:products(name_ar))").order("created_at", { ascending: false }).limit(100),
-      supabase.from("sales_invoices").select("id,invoice_number,invoice_date,customer_name_snap,status,delivered_by_id,delivered_by_name_snap,lines:sales_invoice_lines(id,product_name_snap,entered_quantity,entered_unit_id,base_quantity,weight_kg)").eq("status", "APPROVED").order("invoice_date", { ascending: false }).limit(500),
-      supabase.from("vehicles").select("id,plate_number,model").eq("is_active", true).order("plate_number"),
-      supabase.from("drivers").select("id,name_ar").eq("is_active", true).order("name_ar"),
-      supabase.from("profiles").select("id,full_name,is_active,role:roles(code)").eq("is_active", true).order("full_name"),
-      supabase.from("delivery_targets").select("*").eq("period_month", activeMonth).order("created_at", { ascending: false }),
-    ]);
-
-    setDeliveries((deliveryResult.data || []).map((d: any) => ({
-      id: d.id,
-      delivery_number: d.delivery_number,
-      invoice_number: d.invoice?.invoice_number || "-",
-      customer_name: d.invoice?.customer_name_snap || "عميل",
-      destination_address: d.destination_address,
-      recipient_phone: d.recipient_phone || "",
-      driver_name: d.driver?.name_ar || "-",
-      driver_phone: d.driver?.phone || "",
-      vehicle_plate: d.vehicle?.plate_number || "-",
-      vehicle_model: d.vehicle?.model || "-",
-      max_payload_tons: Number(d.vehicle?.max_payload_tons || 0),
-      total_weight_tons: (d.lines || []).reduce((sum: number, line: any) => {
-        const quantity = Number(line.quantity_to_deliver || 0);
-        const unitName = String(line.unit?.name_ar || "");
-        if (unitName.includes("شيكارة")) return sum + quantity * 0.05;
-        if (unitName.includes("كيلوجرام") || unitName.includes("كجم") || unitName.includes("kg")) return sum + quantity / 1000;
-        return sum + quantity;
-      }, 0),
-      items_summary: (d.lines || []).map((line: any) => line.product?.name_ar).filter(Boolean).join("، ") || "-",
-      status: d.status,
-      dispatched_at: d.dispatched_at,
-      delivered_at: d.delivered_at,
-      proof_of_delivery_url: d.proof_of_delivery_url,
-      notes: d.notes,
-    })));
-    const approvedInvoices = (invoiceResult.data || []).filter((invoice: any) => invoice.status === "APPROVED");
-    const deliveredInvoiceNumbers = new Set((deliveryResult.data || []).map((d: any) => d.invoice?.invoice_number).filter(Boolean));
-    setAssignedInvoices(
-      approvedInvoices
-        .filter((inv: any) => (inv.delivered_by_id || inv.delivered_by_name_snap) && !deliveredInvoiceNumbers.has(inv.invoice_number))
-        .map((inv: any) => ({
-          id: inv.id,
-          invoice_number: inv.invoice_number,
-          invoice_date: inv.invoice_date,
-          customer_name_snap: inv.customer_name_snap || "عميل",
-          delivered_by_name_snap: inv.delivered_by_name_snap || "مندوب توصيل",
-          total_tons: Number(((inv.lines || []).reduce((sum: number, l: any) => {
-            const wtKg = Number(l.weight_kg || 0);
-            return sum + (wtKg > 0 ? wtKg / 1000 : Number(l.base_quantity || l.entered_quantity || 0));
-          }, 0)).toFixed(3)),
-          lines: (inv.lines || []).map((line: any) => ({ ...line, entered_quantity: Number(line.entered_quantity || 0) })),
-        }))
-    );
-    setInvoices(approvedInvoices.map((invoice: any) => ({
-      id: invoice.id,
-      invoice_number: invoice.invoice_number,
-      customer_name_snap: invoice.customer_name_snap || "عميل",
-      lines: (invoice.lines || []).map((line: any) => ({ ...line, entered_quantity: Number(line.entered_quantity || 0) })),
-    })));
-    setVehicles(vehicleResult.data || []);
-    setDrivers(driverResult.data || []);
-    setStaffMembers((staffResult.data || []).map((p: any) => ({
-      id: p.id,
-      full_name: p.full_name || "موظف",
-      role_code: String(p.role?.code || ""),
-    })));
-    setDeliveryTargets(targetsResult.data || []);
-
-    const stats: Record<string, { invoicesCount: number; totalQty: number; totalTons: number }> = {};
-    for (const inv of approvedInvoices) {
-      const empId = inv.delivered_by_id as string | null;
-      if (!empId) continue;
-      if (!String(inv.invoice_date || "").startsWith(activeMonth)) continue;
-      if (!stats[empId]) stats[empId] = { invoicesCount: 0, totalQty: 0, totalTons: 0 };
-      stats[empId].invoicesCount += 1;
-      for (const l of inv.lines || []) {
-        const qty = Number(l.entered_quantity ?? l.base_quantity ?? 0);
-        const wtKg = Number(l.weight_kg || 0);
-        stats[empId].totalQty += qty;
-        stats[empId].totalTons += wtKg > 0 ? wtKg / 1000 : Number(l.base_quantity || 0);
+    setWorkspaceLoading(true);
+    setLoadError("");
+    try {
+      const res = await getDeliveryWorkspaceAction(activeMonth);
+      if (!res.success) {
+        setLoadError(res.message);
+        return;
       }
+      setDeliveries(res.data.deliveries);
+      setAssignedInvoices(res.data.assignedInvoices);
+      setInvoices(res.data.invoices);
+      setVehicles(res.data.vehicles);
+      setDrivers(res.data.drivers);
+      setStaffMembers(res.data.staffMembers);
+      setDeliveryTargets(res.data.deliveryTargets);
+      setDeliveredByEmp(res.data.deliveredByEmp);
+    } catch (err) {
+      setLoadError(err instanceof Error ? err.message : "تعذر تحميل بيانات التوصيل.");
+    } finally {
+      setWorkspaceLoading(false);
     }
-    setDeliveredByEmp(stats);
   };
 
   useEffect(() => {
@@ -240,7 +188,8 @@ export default function DeliveryPage() {
 
   const handleSettleTarget = async (target: any, suggestedAmount: number) => {
     setTargetMessage(null);
-    const amount = Number(window.prompt(`قيمة العمولة المستحقة للتسوية (المقترحة ${formatCurrency(suggestedAmount)}):`, String(suggestedAmount)));
+    const roundedSuggested = roundMoney(suggestedAmount);
+    const amount = roundMoney(window.prompt(`قيمة العمولة المستحقة للتسوية (المقترحة ${formatCurrency(roundedSuggested)}):`, String(roundedSuggested)));
     if (!Number.isFinite(amount) || amount <= 0) return;
     setActionLoading(true);
     const res = await settleDeliveryTargetAction({
@@ -371,6 +320,12 @@ export default function DeliveryPage() {
     >
       <div className="space-y-6">
         {/* Header */}
+        {loadError && (
+          <div role="alert" className="rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-xs font-bold text-rose-800 flex items-center justify-between gap-2">
+            <span>{loadError}</span>
+            <Button size="sm" variant="outline" onClick={() => void loadDeliveryWorkspace()}>إعادة المحاولة</Button>
+          </div>
+        )}
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
           <div>
             <h1 className="text-2xl font-bold text-gray-900 flex items-center gap-2">
@@ -627,12 +582,16 @@ export default function DeliveryPage() {
           {filteredDeliveries.length === 0 && (
             <div className="bg-white rounded-xl border border-gray-200 p-12 text-center text-gray-500">
               <Truck className="w-12 h-12 text-gray-300 mx-auto mb-3" />
-              <p className="text-base font-semibold">لا توجد أوامر توصيل مطابقة للبحث</p>
-              <p className="text-xs text-gray-400 mt-1">
-                {assignedInvoices.length > 0
-                  ? `توجد ${assignedInvoices.length} فاتورة معتمدة مسندة لمندوب توصيل بدون أمر توصيل منفصل (ظاهرة أدناه).`
-                  : "لا توجد أوامر توصيل فعلية"}
+              <p className="text-base font-semibold">
+                {workspaceLoading ? "جارٍ تحميل أوامر التوصيل..." : "لا توجد أوامر توصيل مطابقة للبحث"}
               </p>
+              {!workspaceLoading && (
+                <p className="text-xs text-gray-400 mt-1">
+                  {assignedInvoices.length > 0
+                    ? `توجد ${assignedInvoices.length} فاتورة معتمدة مسندة لمندوب توصيل بدون أمر توصيل منفصل (ظاهرة أدناه).`
+                    : "لا توجد أوامر توصيل فعلية"}
+                </p>
+              )}
             </div>
           )}
 
@@ -671,6 +630,7 @@ export default function DeliveryPage() {
                             variant="outline"
                             onClick={() => {
                               setFormData((f) => ({ ...f, invoice_id: inv.id }));
+                              setModalInvoiceLines(inv.lines);
                               setDeliveryLines(inv.lines.map((l) => ({ sales_invoice_line_id: l.id, quantity_to_deliver: l.entered_quantity })));
                               setNewOrderError("");
                               setIsNewModalOpen(true);
@@ -844,7 +804,7 @@ export default function DeliveryPage() {
                     <option value="">اختر المندوب أو الموظف...</option>
                     {staffMembers.map((emp) => (
                       <option key={emp.id} value={emp.id}>
-                        {emp.full_name} {emp.role_code === "DELIVERY" ? "(مندوب توصيل)" : emp.role_code ? `(${emp.role_code})` : ""}
+                        {emp.full_name} ({emp.role_label_ar})
                       </option>
                     ))}
                   </select>
@@ -862,10 +822,10 @@ export default function DeliveryPage() {
                 <div>
                   <label className="block text-xs font-bold text-gray-700 mb-1">عمولة الوحدة (ج.م)</label>
                   <NumericInput
-                    step="0.5"
+                    step="0.01"
                     min="0"
-                    value={targetForm.commission_per_unit}
-                    onChange={(e) => setTargetForm((f) => ({ ...f, commission_per_unit: Number(e.target.value) || 0 }))}
+                    value={roundMoney(targetForm.commission_per_unit)}
+                    onChange={(e) => setTargetForm((f) => ({ ...f, commission_per_unit: roundMoney(e.target.value) }))}
                     className="w-full border border-gray-300 rounded-lg p-2 text-sm font-mono"
                   />
                 </div>
@@ -874,8 +834,8 @@ export default function DeliveryPage() {
                   <NumericInput
                     step="10"
                     min="0"
-                    value={targetForm.bonus_amount}
-                    onChange={(e) => setTargetForm((f) => ({ ...f, bonus_amount: Number(e.target.value) || 0 }))}
+                    value={roundMoney(targetForm.bonus_amount)}
+                    onChange={(e) => setTargetForm((f) => ({ ...f, bonus_amount: roundMoney(e.target.value) }))}
                     className="w-full border border-gray-300 rounded-lg p-2 text-sm font-mono"
                   />
                 </div>
@@ -990,10 +950,35 @@ export default function DeliveryPage() {
                 </label>
                 <select
                   value={formData.invoice_id}
-                  onChange={(e) => {
-                    const invoice = invoices.find((item) => item.id === e.target.value);
-                    setFormData({ ...formData, invoice_id: e.target.value, items_summary: "" });
-                    setDeliveryLines((invoice?.lines || []).map((line) => ({
+                  onChange={async (e) => {
+                    const nextId = e.target.value;
+                    const invoice = invoices.find((item) => item.id === nextId);
+                    setFormData((f) => ({ ...f, invoice_id: nextId, items_summary: "" }));
+                    setNewOrderError("");
+                    if (!nextId) {
+                      setModalInvoiceLines([]);
+                      setDeliveryLines([]);
+                      return;
+                    }
+                    if (invoice?.lines) {
+                      setModalInvoiceLines(invoice.lines);
+                      setDeliveryLines(invoice.lines.map((line) => ({
+                        sales_invoice_line_id: line.id,
+                        quantity_to_deliver: 0,
+                      })));
+                      return;
+                    }
+                    setLoadingInvoiceLines(true);
+                    setModalInvoiceLines([]);
+                    setDeliveryLines([]);
+                    const res = await getDeliveryInvoiceLinesAction(nextId);
+                    setLoadingInvoiceLines(false);
+                    if (!res.success) {
+                      setNewOrderError(res.message);
+                      return;
+                    }
+                    setModalInvoiceLines(res.lines);
+                    setDeliveryLines(res.lines.map((line) => ({
                       sales_invoice_line_id: line.id,
                       quantity_to_deliver: 0,
                     })));
@@ -1006,12 +991,15 @@ export default function DeliveryPage() {
                 </select>
               </div>
 
+              {loadingInvoiceLines && (
+                <p className="text-xs font-bold text-gray-500">جارٍ تحميل بنود الفاتورة...</p>
+              )}
+
               {deliveryLines.length > 0 && (
                 <div className="space-y-2 rounded-lg border border-gray-200 bg-gray-50 p-3">
                   <p className="text-xs font-bold text-gray-700">كميات البنود المطلوب توصيلها</p>
                   {deliveryLines.map((line, index) => {
-                    const selectedInvoice = invoices.find((invoice) => invoice.id === formData.invoice_id);
-                    const invoiceLine = selectedInvoice?.lines.find((item) => item.id === line.sales_invoice_line_id);
+                    const invoiceLine = modalInvoiceLines.find((item) => item.id === line.sales_invoice_line_id);
                     return (
                       <div key={line.sales_invoice_line_id} className="grid grid-cols-[1fr_110px] items-center gap-3">
                         <span className="text-xs text-gray-700">

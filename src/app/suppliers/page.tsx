@@ -17,7 +17,7 @@ import { AppShell } from "@/components/layout/app-shell";
 import { StatCard } from "@/components/ui/stat-card";
 import { Button } from "@/components/ui/button";
 import { NumericInput } from "@/components/ui/numeric-input";
-import { formatCurrency, formatDate } from "@/lib/utils";
+import { formatCurrency, formatDate, roundMoney } from "@/lib/utils";
 import { createClient } from "@/lib/supabase/client";
 import { useInstantQuery } from "@/lib/cache/use-instant-query";
 import { saveSupplierAction, createSupplierTransactionAction, deleteSupplierAction, cancelSupplierTransactionAction } from "@/server/actions/masters";
@@ -130,7 +130,7 @@ export default function SuppliersPage() {
     }
     if (products[0] && !txProductId) {
       setTxProductId(products[0].id);
-      setTxUnitPrice(Number(products[0].replacement_cost || 0));
+      setTxUnitPrice(roundMoney(products[0].replacement_cost));
     }
   }, [warehouses, cashboxes, products, txWarehouseId, txCashboxId, txProductId]);
 
@@ -754,7 +754,7 @@ export default function SuppliersPage() {
                   <select value={txProductId} onChange={(e) => {
                     setTxProductId(e.target.value);
                     const p = products.find((x) => x.id === e.target.value);
-                    if (p) setTxUnitPrice(Number(p.replacement_cost || 0));
+                    if (p) setTxUnitPrice(roundMoney(p.replacement_cost));
                   }} className="w-full h-9 px-2 bg-white border rounded-lg font-bold">
                     {products.map((p) => <option key={p.id} value={p.id}>{p.name_ar}</option>)}
                   </select>
@@ -765,7 +765,7 @@ export default function SuppliersPage() {
                 </div>
                 <div>
                   <label className="block font-bold mb-1">سعر الوحدة المتفق عليه</label>
-                  <NumericInput step="0.01" required value={txUnitPrice} onChange={(e) => setTxUnitPrice(Number(e.target.value))} className="w-full h-9 px-2 bg-white border rounded-lg font-bold" />
+                  <NumericInput step="0.01" required value={roundMoney(txUnitPrice)} onChange={(e) => setTxUnitPrice(roundMoney(e.target.value))} className="w-full h-9 px-2 bg-white border rounded-lg font-bold" />
                 </div>
               </div>
             ) : (
@@ -800,7 +800,7 @@ export default function SuppliersPage() {
                 )}
                 <div>
                   <label className="block font-bold mb-1">المبلغ (ج.م)</label>
-                  <NumericInput step="0.01" required value={txAmount} onChange={(e) => setTxAmount(Number(e.target.value))} className="w-full h-9 px-2 bg-white border rounded-lg font-extrabold" />
+                  <NumericInput step="0.01" required value={roundMoney(txAmount)} onChange={(e) => setTxAmount(roundMoney(e.target.value))} className="w-full h-9 px-2 bg-white border rounded-lg font-extrabold" />
                 </div>
               </div>
             )}

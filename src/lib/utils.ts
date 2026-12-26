@@ -9,6 +9,18 @@ export function cn(...inputs: ClassValue[]) {
 }
 
 /**
+ * Rounds a monetary amount to 2 decimal places without IEEE-754 float noise
+ * (e.g. 196.07999999999998 -> 196.08).
+ */
+export function roundMoney(val: number | string | null | undefined): number {
+  const numeric = Number(val);
+  if (!Number.isFinite(numeric) || numeric === 0) return 0;
+  const abs = Math.abs(numeric);
+  const rounded = Math.sign(numeric) * Math.round(abs * (1 + Number.EPSILON) * 100) / 100;
+  return Object.is(rounded, -0) ? 0 : rounded;
+}
+
+/**
  * Formats a raw number with decimal places
  */
 export function formatNumber(val: number, decimals = 2, locale = "ar-EG-u-nu-latn"): string {

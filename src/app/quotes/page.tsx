@@ -23,7 +23,7 @@ import { StatCard } from "@/components/ui/stat-card";
 import { Button } from "@/components/ui/button";
 import { NumericInput } from "@/components/ui/numeric-input";
 import { StatusBadge } from "@/components/ui/status-badge";
-import { formatCurrency, formatDate } from "@/lib/utils";
+import { formatCurrency, formatDate, roundMoney } from "@/lib/utils";
 import { isProductionRuntime, isTestEntityName, isTestProductRecord } from "@/lib/product-guards";
 import { createClient } from "@/lib/supabase/client";
 import { convertQuotationToInvoiceAction, createQuotationAction } from "@/server/actions/reports";
@@ -49,9 +49,9 @@ interface ProductOption { id: string; name_ar: string; base_unit_id: string; cur
 interface WarehouseOption { id: string; name_ar: string }
 
 function resolveTierPrice(product: ProductOption, tier?: string | null): number {
-  if (tier === "VIP" && product.vip_price > 0) return product.vip_price;
-  if (tier === "WHOLESALE" && product.wholesale_price > 0) return product.wholesale_price;
-  return product.current_sale_price;
+  if (tier === "VIP" && product.vip_price > 0) return roundMoney(product.vip_price);
+  if (tier === "WHOLESALE" && product.wholesale_price > 0) return roundMoney(product.wholesale_price);
+  return roundMoney(product.current_sale_price);
 }
 
 export default function QuotesPage() {
@@ -596,9 +596,9 @@ export default function QuotesPage() {
                     سعر الوحدة المعروض (ج.م) *
                   </label>
                   <NumericInput
-                    step="1"
-                    value={formData.unit_price}
-                    onChange={(e) => setFormData({ ...formData, unit_price: Number(e.target.value) })}
+                    step="0.01"
+                    value={roundMoney(formData.unit_price)}
+                    onChange={(e) => setFormData({ ...formData, unit_price: roundMoney(e.target.value) })}
                     className="w-full border border-gray-300 rounded-lg p-2.5 text-sm focus:outline-hidden focus:border-primary font-mono"
                   />
                 </div>

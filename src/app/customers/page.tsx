@@ -20,7 +20,7 @@ import { StatCard } from "@/components/ui/stat-card";
 import { Button } from "@/components/ui/button";
 import { NumericInput } from "@/components/ui/numeric-input";
 import { PanelDialog } from "@/components/ui/panel-dialog";
-import { formatCurrency, formatDate } from "@/lib/utils";
+import { formatCurrency, formatDate, roundMoney } from "@/lib/utils";
 import { createClient } from "@/lib/supabase/client";
 import { useInstantQuery } from "@/lib/cache/use-instant-query";
 import { deleteCustomerAction, saveCustomerAction, deactivateCustomerAction } from "@/server/actions/masters";
@@ -823,7 +823,7 @@ export default function CustomersPage() {
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                   <div>
                     <label className="block font-bold mb-1">سقف سحب العميل الفرعي (0 = بدون سقف)</label>
-                    <NumericInput min="0" value={formData.sub_credit_limit} onChange={(e) => setFormData({ ...formData, sub_credit_limit: Number(e.target.value) })} className="w-full h-9 px-3 bg-white border rounded-lg font-bold" />
+                    <NumericInput min="0" step="0.01" value={roundMoney(formData.sub_credit_limit)} onChange={(e) => setFormData({ ...formData, sub_credit_limit: roundMoney(e.target.value) })} className="w-full h-9 px-3 bg-white border rounded-lg font-bold" />
                   </div>
                   <div>
                     <label className="block font-bold mb-1">الاسم المطبوع على الفاتورة</label>
@@ -836,7 +836,7 @@ export default function CustomersPage() {
               ) : (
                 <div>
                   <label className="block font-bold mb-1">حد الائتمان للعميل الرئيسي (ج.م)</label>
-                  <NumericInput min="0" value={formData.credit_limit} onChange={(e) => setFormData({ ...formData, credit_limit: Number(e.target.value) })} className="w-full h-9 px-3 bg-white border rounded-lg font-bold" />
+                  <NumericInput min="0" step="0.01" value={roundMoney(formData.credit_limit)} onChange={(e) => setFormData({ ...formData, credit_limit: roundMoney(e.target.value) })} className="w-full h-9 px-3 bg-white border rounded-lg font-bold" />
                 </div>
               )}
             </div>
