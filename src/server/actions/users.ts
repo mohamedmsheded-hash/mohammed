@@ -541,6 +541,181 @@ export async function updateEmployeePassword(userId: string, password: string) {
   return { success: true };
 }
 
+export type EmployeeDeletionCheck =
+  | {
+      canDelete: true;
+      employeeName: string;
+      isAdmin: boolean;
+    }
+  | {
+      canDelete: false;
+      employeeName: string;
+      reason: string;
+      blockers: Array<{ label: string; count: number }>;
+      totalDocuments: number;
+      canDisableInstead: boolean;
+    };
+
+const EMPLOYEE_REFERENCE_CHECKS: Array<{ table: string; column: string; label: string }> = [
+  { table: "sales_invoices", column: "created_by", label: "فواتير مبيعات" },
+  { table: "sales_invoices", column: "approved_by", label: "فواتير معتمدة" },
+  { table: "sales_invoices", column: "delivered_by_id", label: "أوامر توصيل" },
+  { table: "sales_invoices", column: "loaded_by_id", label: "حركات تحميل" },
+  { table: "sales_invoices", column: "carried_by_id", label: "حركات عتالة" },
+  { table: "goods_receipts", column: "received_by", label: "أذون استلام" },
+  { table: "receipts", column: "received_by", label: "سندات قبض" },
+  { table: "payments", column: "paid_by", label: "سندات صرف" },
+  { table: "expenses", column: "created_by", label: "مصروفات" },
+  { table: "stock_movements", column: "created_by", label: "حركات مخزون" },
+  { table: "reservations", column: "created_by", label: "حجوزات" },
+  { table: "sales_returns", column: "approved_by", label: "مرتجعات مبيعات" },
+  { table: "quotations", column: "created_by", label: "عروض أسعار" },
+  { table: "attendance_records", column: "employee_id", label: "سجلات حضور وانصراف" },
+  { table: "employee_ledger_entries", column: "employee_id", label: "حركات مالية للموظف" },
+  { table: "supplier_transactions", column: "created_by", label: "حركات موردين" },
+  { table: "inventory_snapshots", column: "created_by", label: "لقطات جرد" },
+  { table: "delivery_targets", column: "employee_id", label: "أهداف توصيل" },
+];
+
+async function inspectEmployeeDeletion(
+  admin: ReturnType<typeof createAdminClient>,
+  actingProfile: Awaited<ReturnType<typeof getAuthenticatedProfile>>["profile"],
+  targetId: string
+): Promise<EmployeeDeletionCheck> {
+  if (targetId === actingProfile.id) {
+    return {
+      canDelete: false,
+      employeeName: actingProfile.full_name,
+      reason: "لا يمكنك حذف حسابك الحالي.",
+      blockers: [],
+      totalDocuments: 0,
+      canDisableInstead: false,
+    };
+  }
+
+  const { data: employee, error: employeeError } = await admin
+    .from("profiles")
+    .select("id, full_name, role_code, is_active")
+    .eq("id", targetId)
+    .eq("organization_id", actingProfile.organization_id)
+    .maybeSingle();
+
+  if (employeeError || !employee) {
+    return {
+      canDelete: false,
+      employeeName: "",
+      reason: "حساب الموظف غير موجود في هذه المؤسسة.",
+      blockers: [],
+      totalDocuments: 0,
+      canDisableInstead: false,
+    };
+  }
+
+  if (employee.role_code === "ADMIN") {
+    if (actingProfile.role_code !== "ADMIN") {
+      return {
+        canDelete: false,
+        employeeName: employee.full_name,
+        reason: "حذف حساب مالك النظام مقتصر على المالك الحالي.",
+        blockers: [],
+        totalDocuments: 0,
+        canDisableInstead: false,
+      };
+    }
+    const { count } = await admin
+      .from("profiles")
+      .select("id", { count: "exact", head: true })
+      .eq("organization_id", actingProfile.organization_id)
+      .eq("role_code", "ADMIN")
+      .eq("is_active", true);
+    if ((count || 0) <= 1) {
+      return {
+        canDelete: false,
+        employeeName: employee.full_name,
+        reason: "لا يمكن حذف آخر مالك نشط للنظام.",
+        blockers: [],
+        totalDocuments: 0,
+        canDisableInstead: false,
+      };
+    }
+  }
+
+  const checkResults = await Promise.all(
+    EMPLOYEE_REFERENCE_CHECKS.map(async (check) => {
+      const { count, error } = await admin
+        .from(check.table)
+        .select("*", { count: "exact", head: true })
+        .eq(check.column, targetId);
+      if (error) {
+        return { label: check.label, count: 0, error: error.message };
+      }
+      return { label: check.label, count: count || 0, error: null };
+    })
+  );
+
+  const failedCheck = checkResults.find((r) => r.error);
+  if (failedCheck) {
+    return {
+      canDelete: false,
+      employeeName: employee.full_name,
+      reason: `تعذر التحقق من المستندات المرتبطة بالموظف «${employee.full_name}» (${failedCheck.label}). تم منع الحذف للحفاظ على سلامة السجلات.`,
+      blockers: [],
+      totalDocuments: 0,
+      canDisableInstead: Boolean(employee.is_active),
+    };
+  }
+
+  const blockers = checkResults
+    .filter((r) => r.count > 0)
+    .map((r) => ({ label: r.label, count: r.count }));
+
+  if (blockers.length > 0) {
+    const totalDocuments = blockers.reduce((sum, item) => sum + item.count, 0);
+    const details = blockers.map((item) => `${item.label} (${item.count})`).join("، ");
+    return {
+      canDelete: false,
+      employeeName: employee.full_name,
+      reason: `لا يمكن حذف الموظف «${employee.full_name}» لارتباطه بـ ${totalDocuments} مستند مسجل: ${details}. ستبقى جميع المستندات محفوظة، ويمكنك تعطيل الحساب بدلاً من الحذف.`,
+      blockers,
+      totalDocuments,
+      canDisableInstead: Boolean(employee.is_active),
+    };
+  }
+
+  return {
+    canDelete: true,
+    employeeName: employee.full_name,
+    isAdmin: employee.role_code === "ADMIN",
+  };
+}
+
+export async function checkEmployeeDeletionStatus(userId: string): Promise<EmployeeDeletionCheck> {
+  try {
+    const parsedId = z.string().uuid("معرف الموظف غير صحيح.").safeParse(userId);
+    if (!parsedId.success) {
+      return {
+        canDelete: false,
+        employeeName: "",
+        reason: "معرف الموظف غير صحيح.",
+        blockers: [],
+        totalDocuments: 0,
+        canDisableInstead: false,
+      };
+    }
+    const { admin, profile } = await getAuthorizedAdminClient();
+    return await inspectEmployeeDeletion(admin, profile, parsedId.data);
+  } catch (reason) {
+    return {
+      canDelete: false,
+      employeeName: "",
+      reason: reason instanceof Error ? reason.message : "تعذر فحص حالة حذف الموظف.",
+      blockers: [],
+      totalDocuments: 0,
+      canDisableInstead: false,
+    };
+  }
+}
+
 export async function deleteEmployeeAccount(userId: string): Promise<
   | { success: true; message: string }
   | { success: false; error: string }
@@ -554,75 +729,12 @@ export async function deleteEmployeeAccount(userId: string): Promise<
     const { admin, profile } = await getAuthorizedAdminClient();
     const targetId = parsedId.data;
 
-    if (targetId === profile.id) {
-      return { success: false, error: "لا يمكنك حذف حسابك الحالي." };
+    const check = await inspectEmployeeDeletion(admin, profile, targetId);
+    if (!check.canDelete) {
+      return { success: false, error: check.reason };
     }
 
-    const { data: employee, error: employeeError } = await admin
-      .from("profiles")
-      .select("id, full_name, role_code")
-      .eq("id", targetId)
-      .eq("organization_id", profile.organization_id)
-      .maybeSingle();
-
-    if (employeeError || !employee) {
-      return { success: false, error: "حساب الموظف غير موجود في هذه المؤسسة." };
-    }
-
-    if (employee.role_code === "ADMIN") {
-      if (profile.role_code !== "ADMIN") {
-        return { success: false, error: "حذف حساب مالك النظام مقتصر على المالك الحالي." };
-      }
-      const { count } = await admin
-        .from("profiles")
-        .select("id", { count: "exact", head: true })
-        .eq("organization_id", profile.organization_id)
-        .eq("role_code", "ADMIN")
-        .eq("is_active", true);
-      if ((count || 0) <= 1) {
-        return { success: false, error: "لا يمكن حذف آخر مالك نشط للنظام." };
-      }
-    }
-
-    const refChecks: Array<{ table: string; column: string; label: string }> = [
-      { table: "sales_invoices", column: "created_by", label: "فواتير مبيعات" },
-      { table: "sales_invoices", column: "approved_by", label: "فواتير معتمدة" },
-      { table: "sales_invoices", column: "delivered_by_id", label: "أوامر توصيل" },
-      { table: "sales_invoices", column: "loaded_by_id", label: "حركات تحميل" },
-      { table: "sales_invoices", column: "carried_by_id", label: "حركات عتالة" },
-      { table: "goods_receipts", column: "received_by", label: "أذون استلام" },
-      { table: "receipts", column: "received_by", label: "سندات قبض" },
-      { table: "payments", column: "paid_by", label: "سندات صرف" },
-      { table: "expenses", column: "created_by", label: "مصروفات" },
-      { table: "stock_movements", column: "created_by", label: "حركات مخزون" },
-      { table: "reservations", column: "created_by", label: "حجوزات" },
-      { table: "sales_returns", column: "approved_by", label: "مرتجعات مبيعات" },
-      { table: "quotations", column: "created_by", label: "عروض أسعار" },
-      { table: "attendance_records", column: "employee_id", label: "سجلات حضور وانصراف" },
-      { table: "employee_ledger_entries", column: "employee_id", label: "حركات مالية للموظف" },
-      { table: "supplier_transactions", column: "created_by", label: "حركات موردين" },
-      { table: "inventory_snapshots", column: "created_by", label: "لقطات جرد" },
-      { table: "delivery_targets", column: "employee_id", label: "أهداف توصيل" },
-    ];
-
-    const checkResults = await Promise.all(
-      refChecks.map(async (check) => {
-        const { count, error } = await admin
-          .from(check.table)
-          .select("*", { count: "exact", head: true })
-          .eq(check.column, targetId);
-        if (error) return { label: check.label, count: 0 };
-        return { label: check.label, count: count || 0 };
-      })
-    );
-
-    const attachedLabels = [...new Set(checkResults.filter((r) => r.count > 0).map((r) => `${r.label} (${r.count})`))];
-    if (attachedLabels.length > 0) {
-      return {
-        success: false,
-        error: `لا يمكن حذف الموظف «${employee.full_name}» لارتباطه بمستندات مسجلة: ${attachedLabels.join("، ")}. يمكنك تعطيل الحساب بدلاً من الحذف للحفاظ على سلامة السجلات.`,
-      };
-    }
+    const employeeName = check.employeeName;
 
     await Promise.all([
       admin.from("user_warehouse_access").delete().eq("user_id", targetId),
@@ -640,7 +752,7 @@ export async function deleteEmployeeAccount(userId: string): Promise<
       if (profileDeleteErr.code === "23503") {
         return {
           success: false,
-          error: `لا يمكن حذف الموظف «${employee.full_name}» لارتباطه بسجلات في النظام. يمكنك تعطيل الحساب بدلاً من الحذف.`,
+          error: `لا يمكن حذف الموظف «${employeeName}» لارتباطه بسجلات في النظام. يمكنك تعطيل الحساب بدلاً من الحذف.`,
         };
       }
       return { success: false, error: `تعذر حذف ملف الموظف: ${profileDeleteErr.message}` };
@@ -659,7 +771,7 @@ export async function deleteEmployeeAccount(userId: string): Promise<
     revalidatePath("/delivery");
     return {
       success: true,
-      message: `تم حذف حساب الموظف «${employee.full_name}» نهائياً بنجاح.`,
+      message: `تم حذف حساب الموظف «${employeeName}» نهائياً بنجاح.`,
     };
   } catch (reason) {
     return {

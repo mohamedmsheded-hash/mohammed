@@ -71,18 +71,19 @@ export async function getAttendanceData(dateInput?: string) {
   let adminDisplayName = "";
 
   if (canManage) {
+    const admin = createAdminClient();
     const [branchResult, recordResult, empResult, orgResult] = await Promise.all([
       supabase.from("branches")
         .select("id,name_ar")
         .eq("organization_id", profile.organization_id)
         .eq("is_active", true)
         .order("name_ar"),
-      supabase.from("attendance_records")
+      admin.from("attendance_records")
         .select("id,employee_id,branch_id,event_type,recorded_at")
         .eq("organization_id", profile.organization_id)
         .eq("attendance_day", selectedDate)
         .order("recorded_at", { ascending: true }),
-      supabase.from("profiles")
+      admin.from("profiles")
         .select("id,full_name,role_code,job_title,branch_id")
         .eq("organization_id", profile.organization_id)
         .eq("is_active", true)
@@ -97,7 +98,10 @@ export async function getAttendanceData(dateInput?: string) {
     employees = empResult.data || [];
     const employeeIds = [...new Set((recordResult.data || []).map((record) => record.employee_id))];
     const employeeResult = employeeIds.length
-      ? await supabase.from("profiles").select("id,full_name").in("id", employeeIds)
+      ? await admin.from("profiles")
+          .select("id,full_name")
+          .eq("organization_id", profile.organization_id)
+          .in("id", employeeIds)
       : { data: [], error: null };
     if (employeeResult.error) throw new Error(`تعذر تحميل أسماء الموظفين: ${employeeResult.error.message}`);
     const employeeNames = new Map((employeeResult.data || []).map((employee) => [employee.id, employee.full_name]));

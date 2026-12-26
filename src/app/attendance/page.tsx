@@ -69,7 +69,7 @@ export default function AttendancePage() {
       const successText = `تم تسجيل ${eventLabel(result.data.event_type as AttendanceEvent)} للموظف «${empName}» الساعة ${timeText}.`;
       setNotice(successText);
       setManualFeedback({ tone: "success", text: successText });
-      await loadData(selectedDate || undefined);
+      await loadData(data?.today || selectedDate || undefined);
     } catch (reason) {
       const errText = reason instanceof Error ? reason.message : "تعذر تسجيل الحضور يدوياً";
       setNotice("");
@@ -115,7 +115,7 @@ export default function AttendancePage() {
         return;
       }
       setNotice(`تم تسجيل ${eventLabel(result.data.event_type as AttendanceEvent)} ${formatTime(result.data.recorded_at, data?.timezone || "Africa/Cairo")}`);
-      await loadData(selectedDate || undefined);
+      await loadData(data?.today || selectedDate || undefined);
     } catch (reason) {
       setNotice("");
       setError(reason instanceof Error ? reason.message : "تعذر تسجيل الحضور");

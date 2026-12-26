@@ -15,6 +15,7 @@ import {
   updateEmployeeCompensationAction,
 } from "@/server/actions/employees";
 import {
+  checkEmployeeDeletionStatus,
   createUserProfile,
   deleteEmployeeAccount,
   deleteRoleDefinition,
@@ -24,6 +25,7 @@ import {
   updateEmployeeDetails,
   updateEmployeePassword,
   updateEmployeePermissions,
+  type EmployeeDeletionCheck,
 } from "@/server/actions/users";
 import { permissionDefinitions } from "@/lib/auth/permissions";
 
@@ -88,6 +90,8 @@ export default function EmployeeAccessManager() {
   const [roleDescription, setRoleDescription] = useState("");
   const [rolePermissions, setRolePermissions] = useState<PermissionMap>({});
   const [phoneFieldError, setPhoneFieldError] = useState("");
+  const [deleteCheckingId, setDeleteCheckingId] = useState<string | null>(null);
+  const [deleteDialog, setDeleteDialog] = useState<{ employee: Employee; check: EmployeeDeletionCheck } | null>(null);
   const [accountTarget, setAccountTarget] = useState<Employee | null>(null);
   const [accountEntries, setAccountEntries] = useState<any[]>([]);
   const [accountCashboxes, setAccountCashboxes] = useState<Array<{ id: string; name_ar: string; current_balance: number }>>([]);
@@ -221,18 +225,39 @@ export default function EmployeeAccessManager() {
     }
   };
 
-  const handleDeleteEmployee = async (employee: Employee) => {
-    const label = displayEmp(employee).primary || employee.full_name;
-    if (!window.confirm(`هل أنت متأكد من حذف حساب الموظف «${label}» نهائياً؟ لا يمكن التراجع عن هذا الإجراء.`)) return;
+  const requestDeleteEmployee = async (employee: Employee) => {
+    setDeleteCheckingId(employee.id);
+    setError("");
+    setNotice("");
+    try {
+      const check = await checkEmployeeDeletionStatus(employee.id);
+      setDeleteDialog({ employee, check });
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : "تعذر فحص إمكانية حذف حساب الموظف");
+    } finally {
+      setDeleteCheckingId(null);
+    }
+  };
+
+  const confirmDeleteEmployee = async () => {
+    if (!deleteDialog || !deleteDialog.check.canDelete) return;
+    const employee = deleteDialog.employee;
     setSaving(true);
     setError("");
     setNotice("");
     try {
       const result = await deleteEmployeeAccount(employee.id);
       if (!result.success) {
-        setError(result.error);
+        const refreshedCheck = await checkEmployeeDeletionStatus(employee.id);
+        if (!refreshedCheck.canDelete) {
+          setDeleteDialog({ employee, check: refreshedCheck });
+        } else {
+          setDeleteDialog(null);
+          setError(result.error);
+        }
         return;
       }
+      setDeleteDialog(null);
       if (employeeTarget && employeeTarget !== "new" && employeeTarget.id === employee.id) {
         setEmployeeTarget(null);
       }
@@ -240,6 +265,28 @@ export default function EmployeeAccessManager() {
       await load();
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : "تعذر حذف حساب الموظف");
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const disableEmployeeFromDialog = async () => {
+    if (!deleteDialog) return;
+    const employee = deleteDialog.employee;
+    const label = displayEmp(employee).primary || employee.full_name;
+    setSaving(true);
+    setError("");
+    setNotice("");
+    try {
+      await setEmployeeActive(employee.id, false);
+      setDeleteDialog(null);
+      if (employeeTarget && employeeTarget !== "new" && employeeTarget.id === employee.id) {
+        setEmployeeTarget(null);
+      }
+      setNotice(`تم تعطيل حساب الموظف «${label}» مع الاحتفاظ بجميع مستنداته وسجلاته.`);
+      await load();
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : "تعذر تعطيل الحساب");
     } finally {
       setSaving(false);
     }
@@ -350,7 +397,7 @@ export default function EmployeeAccessManager() {
                   <button type="button" onClick={() => void openEmployeeAccount(employee)} className="inline-flex items-center gap-1 rounded-md border border-emerald-200 bg-emerald-50 px-2.5 py-1 text-[11px] font-bold text-emerald-700"><Wallet className="h-3.5 w-3.5" /><span>الحساب المالي</span></button>
                   <button type="button" onClick={() => openEmployee(employee)} className="inline-flex items-center gap-1 rounded-md border border-blue-200 bg-blue-50 px-2.5 py-1 text-[11px] font-bold text-blue-700"><Pencil className="h-3.5 w-3.5" /><span>تعديل</span></button>
                   <button type="button" onClick={async () => { try { await setEmployeeActive(employee.id, !employee.is_active); setNotice(employee.is_active ? "تم تعطيل الحساب" : "تم تفعيل الحساب"); await load(); } catch (reason) { setError(reason instanceof Error ? reason.message : "تعذر تعديل الحالة"); } }} className="inline-flex items-center gap-1 rounded-md border border-amber-200 bg-amber-50 px-2.5 py-1 text-[11px] font-bold text-amber-800"><Power className="h-3.5 w-3.5" /><span>{employee.is_active ? "تعطيل" : "تفعيل"}</span></button>
-                  <button type="button" disabled={saving} onClick={() => void handleDeleteEmployee(employee)} className="inline-flex items-center gap-1 rounded-md border border-rose-200 bg-rose-50 px-2.5 py-1 text-[11px] font-bold text-rose-700 hover:bg-rose-100 disabled:opacity-50"><Trash2 className="h-3.5 w-3.5" /><span>حذف</span></button>
+                  <button type="button" disabled={saving || deleteCheckingId === employee.id} onClick={() => void requestDeleteEmployee(employee)} className="inline-flex items-center gap-1 rounded-md border border-rose-200 bg-rose-50 px-2.5 py-1 text-[11px] font-bold text-rose-700 hover:bg-rose-100 disabled:opacity-50"><Trash2 className="h-3.5 w-3.5" /><span>{deleteCheckingId === employee.id ? "جارٍ الفحص..." : "حذف"}</span></button>
                 </div>
               </article>
               );
@@ -359,7 +406,7 @@ export default function EmployeeAccessManager() {
           <div className="hidden md:block overflow-x-auto"><table className="w-full min-w-[820px] text-right text-sm"><thead className="bg-gray-50 text-xs font-bold text-gray-600"><tr><th className="px-4 py-3">الموظف</th><th className="px-4 py-3">الوظيفة والفرع</th><th className="px-4 py-3">الحساب والرصيد</th><th className="px-4 py-3">المخازن</th><th className="px-4 py-3">الصلاحيات</th><th className="px-4 py-3">الحالة</th><th className="px-4 py-3 text-center">إدارة</th></tr></thead><tbody className="divide-y divide-gray-100">
           {loading ? <tr><td colSpan={7} className="p-8 text-center text-gray-500">جارٍ تحميل الحسابات...</td></tr> : visibleEmployees.length === 0 ? <tr><td colSpan={7} className="p-8 text-center text-gray-500">لا توجد حسابات مطابقة.</td></tr> : visibleEmployees.map((employee) => {
             const empLabel = displayEmp(employee);
-            return <tr key={employee.id} className="hover:bg-gray-50/70"><td className="px-4 py-3"><div className="font-bold text-gray-900">{empLabel.primary}</div><div dir="ltr" className="mt-0.5 text-right text-xs text-gray-500">{employee.phone || (empLabel.secondary ? `@${empLabel.secondary}` : "—")}</div></td><td className="px-4 py-3"><div className="font-semibold">{roles.find((role) => role.code === employee.role_code)?.name_ar || (employee.role_code === "ADMIN" ? "مالك النظام" : employee.role_code)}</div><div className="mt-0.5 text-xs text-gray-500">{employee.branch_name}</div></td><td className="px-4 py-3 text-xs"><div className="font-extrabold text-gray-900">{formatCurrency(Number(employee.current_balance || 0))}</div><div className="text-[11px] text-gray-500">راتب: {formatCurrency(Number(employee.base_salary || 0))}</div></td><td className="px-4 py-3 text-xs text-gray-600">{employee.warehouses.length ? employee.warehouses.map((warehouse) => warehouse.name).join("، ") : "غير محدد"}</td><td className="px-4 py-3">{employee.role_code === "ADMIN" ? <span className="inline-flex items-center gap-1 rounded-md border border-emerald-200 bg-emerald-50 px-2.5 py-1 text-xs font-bold text-emerald-800">جميع الصلاحيات</span> : <button type="button" onClick={() => editEmployeePermissions(employee)} className="inline-flex items-center gap-1.5 rounded-md border border-orange-200 bg-orange-50 px-2.5 py-1.5 text-xs font-bold text-orange-800"><KeyRound className="h-3.5 w-3.5" />{Object.values(employee.effective_permissions_json || employee.permissions_json || {}).filter(Boolean).length} صلاحية</button>}</td><td className="px-4 py-3"><span className={`text-xs font-bold ${employee.is_active ? "text-emerald-700" : "text-gray-500"}`}>{employee.is_active ? "● نشط" : "● موقوف"}</span></td><td className="px-4 py-3"><div className="flex flex-wrap justify-center gap-1.5"><button type="button" title="الحساب المالي (راتب / سلف / عمولات)" onClick={() => void openEmployeeAccount(employee)} className="inline-flex items-center gap-1 rounded-md border border-emerald-200 bg-emerald-50 px-2 py-1 text-[11px] font-bold text-emerald-700 hover:bg-emerald-100"><Wallet className="h-3.5 w-3.5" /><span>الحساب المالي</span></button><button type="button" title="تعديل الموظف" onClick={() => openEmployee(employee)} className="inline-flex items-center gap-1 rounded-md border border-blue-200 bg-blue-50 px-2 py-1 text-[11px] font-bold text-blue-700 hover:bg-blue-100"><Pencil className="h-3.5 w-3.5" /><span>تعديل</span></button><button type="button" title={employee.is_active ? "تعطيل الحساب" : "تفعيل الحساب"} onClick={async () => { try { await setEmployeeActive(employee.id, !employee.is_active); setNotice(employee.is_active ? "تم تعطيل الحساب" : "تم تفعيل الحساب"); await load(); } catch (reason) { setError(reason instanceof Error ? reason.message : "تعذر تعديل الحالة"); } }} className="inline-flex items-center gap-1 rounded-md border border-amber-200 bg-amber-50 px-2 py-1 text-[11px] font-bold text-amber-800 hover:bg-amber-100"><Power className="h-3.5 w-3.5" /><span>{employee.is_active ? "تعطيل" : "تفعيل"}</span></button><button type="button" title="حذف حساب الموظف" disabled={saving} onClick={() => void handleDeleteEmployee(employee)} className="inline-flex items-center gap-1 rounded-md border border-rose-200 bg-rose-50 px-2 py-1 text-[11px] font-bold text-rose-700 hover:bg-rose-100 disabled:opacity-50"><Trash2 className="h-3.5 w-3.5" /><span>حذف</span></button></div></td></tr>;
+            return <tr key={employee.id} className="hover:bg-gray-50/70"><td className="px-4 py-3"><div className="font-bold text-gray-900">{empLabel.primary}</div><div dir="ltr" className="mt-0.5 text-right text-xs text-gray-500">{employee.phone || (empLabel.secondary ? `@${empLabel.secondary}` : "—")}</div></td><td className="px-4 py-3"><div className="font-semibold">{roles.find((role) => role.code === employee.role_code)?.name_ar || (employee.role_code === "ADMIN" ? "مالك النظام" : employee.role_code)}</div><div className="mt-0.5 text-xs text-gray-500">{employee.branch_name}</div></td><td className="px-4 py-3 text-xs"><div className="font-extrabold text-gray-900">{formatCurrency(Number(employee.current_balance || 0))}</div><div className="text-[11px] text-gray-500">راتب: {formatCurrency(Number(employee.base_salary || 0))}</div></td><td className="px-4 py-3 text-xs text-gray-600">{employee.warehouses.length ? employee.warehouses.map((warehouse) => warehouse.name).join("، ") : "غير محدد"}</td><td className="px-4 py-3">{employee.role_code === "ADMIN" ? <span className="inline-flex items-center gap-1 rounded-md border border-emerald-200 bg-emerald-50 px-2.5 py-1 text-xs font-bold text-emerald-800">جميع الصلاحيات</span> : <button type="button" onClick={() => editEmployeePermissions(employee)} className="inline-flex items-center gap-1.5 rounded-md border border-orange-200 bg-orange-50 px-2.5 py-1.5 text-xs font-bold text-orange-800"><KeyRound className="h-3.5 w-3.5" />{Object.values(employee.effective_permissions_json || employee.permissions_json || {}).filter(Boolean).length} صلاحية</button>}</td><td className="px-4 py-3"><span className={`text-xs font-bold ${employee.is_active ? "text-emerald-700" : "text-gray-500"}`}>{employee.is_active ? "● نشط" : "● موقوف"}</span></td><td className="px-4 py-3"><div className="flex flex-wrap justify-center gap-1.5"><button type="button" title="الحساب المالي (راتب / سلف / عمولات)" onClick={() => void openEmployeeAccount(employee)} className="inline-flex items-center gap-1 rounded-md border border-emerald-200 bg-emerald-50 px-2 py-1 text-[11px] font-bold text-emerald-700 hover:bg-emerald-100"><Wallet className="h-3.5 w-3.5" /><span>الحساب المالي</span></button><button type="button" title="تعديل الموظف" onClick={() => openEmployee(employee)} className="inline-flex items-center gap-1 rounded-md border border-blue-200 bg-blue-50 px-2 py-1 text-[11px] font-bold text-blue-700 hover:bg-blue-100"><Pencil className="h-3.5 w-3.5" /><span>تعديل</span></button><button type="button" title={employee.is_active ? "تعطيل الحساب" : "تفعيل الحساب"} onClick={async () => { try { await setEmployeeActive(employee.id, !employee.is_active); setNotice(employee.is_active ? "تم تعطيل الحساب" : "تم تفعيل الحساب"); await load(); } catch (reason) { setError(reason instanceof Error ? reason.message : "تعذر تعديل الحالة"); } }} className="inline-flex items-center gap-1 rounded-md border border-amber-200 bg-amber-50 px-2 py-1 text-[11px] font-bold text-amber-800 hover:bg-amber-100"><Power className="h-3.5 w-3.5" /><span>{employee.is_active ? "تعطيل" : "تفعيل"}</span></button><button type="button" title="حذف حساب الموظف" disabled={saving || deleteCheckingId === employee.id} onClick={() => void requestDeleteEmployee(employee)} className="inline-flex items-center gap-1 rounded-md border border-rose-200 bg-rose-50 px-2 py-1 text-[11px] font-bold text-rose-700 hover:bg-rose-100 disabled:opacity-50"><Trash2 className="h-3.5 w-3.5" /><span>{deleteCheckingId === employee.id ? "جارٍ الفحص..." : "حذف"}</span></button></div></td></tr>;
           })}
         </tbody></table></div></div>
       </section> : <section className="overflow-hidden rounded-lg border border-gray-200 bg-white"><div className="grid divide-y divide-gray-100 md:grid-cols-2 md:divide-y-0 md:divide-x md:divide-x-reverse">{loading ? <p className="p-8 text-sm text-gray-500">جارٍ تحميل الوظائف...</p> : roles.map((role) => <article key={role.id} className="flex min-h-36 items-start gap-4 p-5"><div className="grid h-10 w-10 shrink-0 place-items-center rounded-lg bg-orange-50 text-orange-700"><Users className="h-5 w-5" /></div><div className="min-w-0 flex-1"><div className="flex items-center gap-2"><h2 className="font-bold text-gray-900">{role.name_ar}</h2>{role.is_system && <span className="rounded border px-1.5 py-0.5 text-[10px] text-gray-500">أساسية</span>}</div><p className="mt-1 text-xs text-gray-500">{role.description || "بدون وصف"}</p><div className="mt-3 flex gap-4 text-xs text-gray-600"><span>{role.code === "ADMIN" ? "جميع الصلاحيات" : `${Object.values(role.permissions_json || {}).filter(Boolean).length} صلاحية`}</span><span>{employees.filter((employee) => employee.role_code === role.code).length} موظف</span></div></div><button type="button" title="تعديل الوظيفة" onClick={() => openRole(role)} className="rounded-md p-2 text-blue-700 hover:bg-blue-50"><Pencil className="h-4 w-4" /></button>{!role.is_system && <button type="button" title="حذف الوظيفة" onClick={async () => { if (!window.confirm(`حذف وظيفة «${role.name_ar}»؟`)) return; try { await deleteRoleDefinition(role.code); setNotice("تم حذف الوظيفة"); await load(); } catch (reason) { setError(reason instanceof Error ? reason.message : "تعذر حذف الوظيفة"); } }} className="rounded-md p-2 text-rose-700 hover:bg-rose-50"><Trash2 className="h-4 w-4" /></button>}</article>)}</div></section>}
@@ -536,9 +583,9 @@ export default function EmployeeAccessManager() {
       <div className="flex flex-wrap items-center justify-between gap-2 border-t pt-4">
         <div>
           {employeeTarget !== "new" && (
-            <Button type="button" variant="destructive" disabled={saving} onClick={() => void handleDeleteEmployee(employeeTarget)}>
+            <Button type="button" variant="destructive" disabled={saving || deleteCheckingId === employeeTarget.id} onClick={() => void requestDeleteEmployee(employeeTarget)}>
               <Trash2 className="ml-1.5 h-4 w-4" />
-              حذف الحساب
+              {deleteCheckingId === employeeTarget.id ? "جارٍ فحص المستندات..." : "حذف الحساب"}
             </Button>
           )}
         </div>
@@ -569,5 +616,83 @@ export default function EmployeeAccessManager() {
 
     {roleTarget && <div className="fixed inset-0 z-50 flex items-center justify-center bg-gray-950/50 p-4"><section role="dialog" aria-modal="true" className="flex max-h-[94vh] w-full max-w-4xl flex-col overflow-hidden rounded-xl bg-white shadow-2xl"><header className="flex items-center justify-between border-b px-5 py-4"><div><h2 className="font-bold">{roleTarget === "new" ? "إضافة وظيفة" : `تعديل وظيفة: ${roleTarget.name_ar}`}</h2><p className="mt-1 text-xs text-gray-500">حدد الصفحات الظاهرة والعمليات المسموح بها.</p></div><button type="button" onClick={() => setRoleTarget(null)} aria-label="إغلاق"><X className="h-5 w-5" /></button></header><form onSubmit={saveRole} className="flex min-h-0 flex-1 flex-col"><div className="grid gap-4 border-b p-5 sm:grid-cols-2"><label className="text-xs font-bold">اسم الوظيفة<input required minLength={2} maxLength={100} value={roleName} onChange={(event) => setRoleName(event.target.value)} className="mt-1.5 w-full rounded-lg border px-3 py-2.5 text-sm font-normal" /></label><label className="text-xs font-bold">وصف<input maxLength={500} value={roleDescription} onChange={(event) => setRoleDescription(event.target.value)} className="mt-1.5 w-full rounded-lg border px-3 py-2.5 text-sm font-normal" /></label></div><div className="overflow-y-auto px-5">{permissionEditor(rolePermissions, setRolePermissions)}</div><footer className="flex justify-end gap-2 border-t p-4"><Button type="button" variant="outline" onClick={() => setRoleTarget(null)}>إلغاء</Button><Button type="submit" disabled={saving}>{saving ? "جارٍ الحفظ..." : "حفظ الوظيفة"}</Button></footer></form></section></div>}
     {employeeQrTarget && <div className="fixed inset-0 z-50 flex items-center justify-center bg-gray-950/50 p-4" onClick={() => setEmployeeQrTarget(null)}><section role="dialog" aria-modal="true" aria-labelledby="employee-qr-title" className="employee-qr-print-card w-full max-w-sm rounded-xl border border-gray-200 bg-white p-6 text-center shadow-2xl" onClick={(event) => event.stopPropagation()}><header className="flex items-center justify-between"><span className="text-xs font-bold text-orange-700">بطاقة تعريف الموظف</span><button type="button" aria-label="إغلاق" onClick={() => setEmployeeQrTarget(null)} className="employee-qr-print-actions rounded-md p-1 text-gray-500 hover:bg-gray-100"><X className="h-5 w-5" /></button></header><h2 id="employee-qr-title" className="mt-3 text-lg font-extrabold text-gray-950">{employeeQrTarget.full_name}</h2><p className="mt-1 text-sm text-gray-600">{employeeQrTarget.branch_name}</p><div className="mx-auto mt-5 grid w-fit place-items-center border border-gray-200 p-3"><QrCodeSvg value={`SHADEED-EMPLOYEE:${employeeQrTarget.id}`} size={220} title={`QR ثابت للموظف ${employeeQrTarget.full_name}`} /></div><p className="mt-4 text-xs text-gray-500">رمز تعريفي ثابت مرتبط بحساب الموظف.</p><div className="employee-qr-print-actions mt-5 flex justify-center gap-2"><Button variant="outline" onClick={() => setEmployeeQrTarget(null)}>إغلاق</Button><Button onClick={printEmployeeQr}><Printer className="ml-2 h-4 w-4" />طباعة البطاقة</Button></div></section></div>}
+    {deleteDialog && (() => {
+      const targetLabel = displayEmp(deleteDialog.employee).primary || deleteDialog.employee.full_name;
+      const { check } = deleteDialog;
+      return (
+        <div className="fixed inset-0 z-[60] flex items-center justify-center bg-gray-950/60 p-4" onClick={() => { if (!saving) setDeleteDialog(null); }}>
+          <section
+            role="alertdialog"
+            aria-modal="true"
+            aria-labelledby="employee-delete-dialog-title"
+            className="w-full max-w-lg rounded-xl border border-gray-200 bg-white p-6 shadow-2xl"
+            onClick={(event) => event.stopPropagation()}
+          >
+            <header className="flex items-start justify-between gap-3">
+              <div>
+                <h2 id="employee-delete-dialog-title" className={`text-base font-extrabold ${check.canDelete ? "text-rose-700" : "text-amber-800"}`}>
+                  {check.canDelete ? "تأكيد حذف حساب الموظف نهائياً" : "لا يمكن حذف حساب الموظف"}
+                </h2>
+                <p className="mt-1 text-xs font-semibold text-gray-600">الموظف: {targetLabel}</p>
+              </div>
+              <button type="button" aria-label="إغلاق" disabled={saving} onClick={() => setDeleteDialog(null)} className="rounded-md p-1 text-gray-500 hover:bg-gray-100 disabled:opacity-50">
+                <X className="h-5 w-5" />
+              </button>
+            </header>
+
+            {check.canDelete ? (
+              <div className="mt-4 space-y-3 text-sm text-gray-700">
+                <p className="rounded-lg border border-emerald-200 bg-emerald-50 p-3 text-xs font-bold leading-6 text-emerald-900">
+                  تم فحص السجلات: لا توجد فواتير أو سندات أو سجلات حضور أو مستندات أخرى مرتبطة بهذا الموظف.
+                </p>
+                <p className="leading-6">
+                  سيتم حذف حساب الموظف «{targetLabel}» وبيانات الدخول الخاصة به نهائياً، ولا يمكن التراجع عن هذا الإجراء.
+                </p>
+              </div>
+            ) : (
+              <div className="mt-4 space-y-3 text-sm text-gray-700">
+                <p className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-xs font-bold leading-6 text-amber-950">
+                  {check.reason}
+                </p>
+                {check.blockers.length > 0 && (
+                  <div className="rounded-lg border border-gray-200 bg-gray-50 p-3">
+                    <p className="mb-2 text-xs font-bold text-gray-800">
+                      المستندات المانعة للحذف (الإجمالي: {check.totalDocuments}):
+                    </p>
+                    <ul className="space-y-1 text-xs text-gray-700">
+                      {check.blockers.map((blocker) => (
+                        <li key={blocker.label} className="flex items-center justify-between gap-2 border-b border-gray-100 pb-1 last:border-b-0 last:pb-0">
+                          <span>{blocker.label}</span>
+                          <span className="rounded bg-white px-2 py-0.5 font-extrabold text-rose-700 border border-rose-200">{blocker.count}</span>
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                )}
+              </div>
+            )}
+
+            <footer className="mt-5 flex flex-wrap justify-end gap-2 border-t border-gray-100 pt-4">
+              <Button type="button" variant="outline" disabled={saving} onClick={() => setDeleteDialog(null)}>
+                {check.canDelete ? "إلغاء" : "إغلاق"}
+              </Button>
+              {check.canDelete ? (
+                <Button type="button" variant="destructive" disabled={saving} onClick={() => void confirmDeleteEmployee()}>
+                  <Trash2 className="ml-1.5 h-4 w-4" />
+                  {saving ? "جارٍ الحذف..." : "تأكيد الحذف النهائي"}
+                </Button>
+              ) : (
+                check.canDisableInstead && (
+                  <Button type="button" disabled={saving} onClick={() => void disableEmployeeFromDialog()}>
+                    <Power className="ml-1.5 h-4 w-4" />
+                    {saving ? "جارٍ التعطيل..." : "تعطيل الحساب بدلاً من الحذف"}
+                  </Button>
+                )
+              )}
+            </footer>
+          </section>
+        </div>
+      );
+    })()}
   </AppShell>;
 }
