@@ -212,7 +212,7 @@ export function Sidebar({ isOpen, onClose, mode, onModeChange }: SidebarProps) {
                       <Link
                         key={item.id}
                         href={item.href}
-                        prefetch={true}
+                        prefetch={false}
                         onMouseEnter={() => router.prefetch(item.href)}
                         onFocus={() => router.prefetch(item.href)}
                         onClick={onClose}

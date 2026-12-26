@@ -24,6 +24,7 @@ import { Button } from "@/components/ui/button";
 import { NumericInput } from "@/components/ui/numeric-input";
 import { StatusBadge } from "@/components/ui/status-badge";
 import { formatCurrency, formatDate } from "@/lib/utils";
+import { isProductionRuntime, isTestEntityName, isTestProductRecord } from "@/lib/product-guards";
 import { createClient } from "@/lib/supabase/client";
 import { convertQuotationToInvoiceAction, createQuotationAction } from "@/server/actions/reports";
 import { createReservationAction } from "@/server/actions/sales";
@@ -121,15 +122,18 @@ export default function QuotesPage() {
       created_by_name: "",
       notes: r.notes || undefined,
     }));
+    const hideTest = isProductionRuntime();
     setReservations(reservationRows);
     setQuotes([...quoteRows, ...reservationRows]);
-    setCustomers(customersResult.data || []);
-    setProducts((productsResult.data || []).map((p: any) => ({
-      ...p,
-      current_sale_price: Number(p.current_sale_price || 0),
-      wholesale_price: Number(p.wholesale_price || p.current_sale_price || 0),
-      vip_price: Number(p.vip_price || p.current_sale_price || 0),
-    })));
+    setCustomers((customersResult.data || []).filter((c: any) => !hideTest || !isTestEntityName(c.name_ar)));
+    setProducts((productsResult.data || [])
+      .filter((p: any) => !hideTest || !isTestProductRecord({ name_ar: p.name_ar }))
+      .map((p: any) => ({
+        ...p,
+        current_sale_price: Number(p.current_sale_price || 0),
+        wholesale_price: Number(p.wholesale_price || p.current_sale_price || 0),
+        vip_price: Number(p.vip_price || p.current_sale_price || 0),
+      })));
     setWarehouses(warehousesResult.data || []);
     setLoading(false);
   };
@@ -147,13 +151,14 @@ export default function QuotesPage() {
     return matchesSearch && matchesStatus;
   });
 
-  const activeCount = quotes.filter((q) => q.status === "ACTIVE" && !q.is_stock_reserved).length;
-  const activeValue = quotes
-    .filter((q) => q.status === "ACTIVE" && !q.is_stock_reserved)
+  const pureQuotes = quotes.filter((q) => !q.is_stock_reserved);
+  const activeCount = pureQuotes.filter((q) => q.status === "ACTIVE").length;
+  const activeValue = pureQuotes
+    .filter((q) => q.status === "ACTIVE")
     .reduce((sum, q) => sum + q.total_amount, 0);
   const reservedStockCount = reservations.filter((q) => q.status === "ACTIVE").length;
-  const convertedCount = quotes.filter((q) => q.status === "CONVERTED" && !q.is_stock_reserved).length;
-  const conversionRate = quotes.length > 0 ? (convertedCount / quotes.length) * 100 : 0;
+  const convertedCount = pureQuotes.filter((q) => q.status === "CONVERTED").length;
+  const conversionRate = pureQuotes.length > 0 ? (convertedCount / pureQuotes.length) * 100 : null;
 
   const handleConvertToInvoice = async (quote: QuoteRow) => {
     if (!quote.is_stock_reserved && !confirm(`هل تريد تحويل عرض السعر ${quote.quote_number} للعميل ${quote.customer_name} إلى فاتورة مبيعات مباشرة؟`)) return;
@@ -297,8 +302,8 @@ export default function QuotesPage() {
           />
           <StatCard
             title="نسبة التحويل لفواتير"
-            value={`${conversionRate.toFixed(1)}%`}
-            subtitle="معدل قبول العروض"
+            value={conversionRate === null ? "—" : `${conversionRate.toFixed(1)}%`}
+            subtitle={conversionRate === null ? "لا توجد عروض بعد" : "معدل قبول العروض"}
             icon={CheckCircle2}
             color="success"
           />
@@ -325,10 +330,10 @@ export default function QuotesPage() {
               className="border border-gray-300 rounded-lg px-3 py-2 text-sm focus:outline-hidden focus:border-primary bg-white min-w-[170px]"
             >
               <option value="ALL">جميع الحالات</option>
-              <option value="ACTIVE">سارٍ وفعال (Active)</option>
-              <option value="CONVERTED">تم تحويله لفاتورة (Converted)</option>
-              <option value="EXPIRED">منتهي الصلاحية (Expired)</option>
-              <option value="REJECTED">مرفوض (Rejected)</option>
+              <option value="ACTIVE">سارٍ وفعال</option>
+              <option value="CONVERTED">تم تحويله لفاتورة</option>
+              <option value="EXPIRED">منتهي الصلاحية</option>
+              <option value="REJECTED">مرفوض</option>
             </select>
           </div>
         </div>

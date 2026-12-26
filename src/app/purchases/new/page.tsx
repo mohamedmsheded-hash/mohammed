@@ -20,9 +20,11 @@ import { AppShell } from "@/components/layout/app-shell";
 import { Button } from "@/components/ui/button";
 import { NumericInput } from "@/components/ui/numeric-input";
 import { formatCurrency } from "@/lib/utils";
+import { validateDocumentDate } from "@/lib/validation";
+import { isProductionRuntime, isTestEntityName, isTestProductRecord } from "@/lib/product-guards";
 import { createClient } from "@/lib/supabase/client";
 import { createGoodsReceiptAction } from "@/server/actions/purchases";
-import { kgToTons, tonsToKg } from "@/lib/weight-conversion";
+import { formatWeightKg, formatWeightTons, kgToTons, tonsToKg } from "@/lib/weight-conversion";
 
 interface ProductOption {
   id: string;
@@ -117,23 +119,26 @@ export default function NewGoodsReceiptPage() {
         if (optionError) throw optionError;
 
         const unitInfo = new Map((unitResult.data || []).map((unit) => [unit.id, unit]));
-        const products = (productResult.data || []).flatMap((product: any) => {
-          const u = unitInfo.get(product.base_unit_id);
-          return u
-            ? [{
-                id: product.id,
-                code: product.code,
-                barcode: product.barcode || null,
-                name: product.name_ar,
-                unit: u.name_ar,
-                unitCode: u.code || "UNIT",
-                unitId: product.base_unit_id,
-                bagWeightKg: product.bag_weight_kg ? Number(product.bag_weight_kg) : null,
-              }]
-            : [];
-        });
-        setProductSizes(sizeResult.data || []);
-        const supplierOptions = supplierResult.data || [];
+        const hideTest = isProductionRuntime();
+        const products = (productResult.data || [])
+          .filter((product: any) => !hideTest || !isTestProductRecord({ name_ar: product.name_ar, code: product.code, barcode: product.barcode }))
+          .flatMap((product: any) => {
+            const u = unitInfo.get(product.base_unit_id);
+            return u
+              ? [{
+                  id: product.id,
+                  code: product.code,
+                  barcode: product.barcode || null,
+                  name: product.name_ar,
+                  unit: u.name_ar,
+                  unitCode: u.code || "UNIT",
+                  unitId: product.base_unit_id,
+                  bagWeightKg: product.bag_weight_kg ? Number(product.bag_weight_kg) : null,
+                }]
+              : [];
+          });
+        setProductSizes((sizeResult.data || []).filter((s: any) => !hideTest || !isTestEntityName(s.size_label)));
+        const supplierOptions = (supplierResult.data || []).filter((s: any) => !hideTest || !isTestEntityName(s.name_ar));
         const warehouseOptions = warehouseResult.data || [];
         setSuppliers(supplierOptions);
         setWarehouses(warehouseOptions);
@@ -250,6 +255,12 @@ export default function NewGoodsReceiptPage() {
     }
     if (!organizationId || !supplierId || !warehouseId || lines.some((line) => !line.productId || !line.unitId)) {
       setFormBannerError("أكمل اختيار المورد والمخزن المستلم والأصناف أولاً.");
+      return;
+    }
+    const dateErr = validateDocumentDate(receiptDate, { label: "تاريخ الاستلام" });
+    if (dateErr) {
+      setFormBannerError(dateErr);
+      document.getElementById("purchase-receipt-date")?.focus();
       return;
     }
     if (weightMismatchWarning && !window.confirm(`${weightMismatchWarning}\nهل تريد المتابعة والاعتماد رغم فرق الوزن؟`)) {
@@ -381,11 +392,14 @@ export default function NewGoodsReceiptPage() {
               </div>
 
               <div>
-                <label className="block text-muted font-bold mb-1">تاريخ الاستلام الفعلي</label>
+                <label htmlFor="purchase-receipt-date" className="block text-muted font-bold mb-1">تاريخ الاستلام الفعلي</label>
                 <input
+                  id="purchase-receipt-date"
                   type="date"
+                  min={`${new Date().getFullYear()}-01-01`}
+                  max={new Date().toISOString().slice(0, 10)}
                   value={receiptDate}
-                  onChange={(e) => setReceiptDate(e.target.value)}
+                  onChange={(e) => { setReceiptDate(e.target.value); setFormBannerError(""); }}
                   className="w-full bg-[#f8fafc] border border-border rounded-element p-2 text-xs font-bold text-foreground outline-none focus:border-brand"
                 />
               </div>
@@ -437,7 +451,7 @@ export default function NewGoodsReceiptPage() {
                   <NumericInput
                     step="0.001"
                     placeholder="طن"
-                    value={grossWeight ? kgToTons(grossWeight) : ""}
+                    value={grossWeight ? formatWeightTons(kgToTons(grossWeight)) : ""}
                     onChange={(e) => setGrossWeight(tonsToKg(parseFloat(e.target.value) || 0))}
                     className="w-full bg-[#f8fafc] border border-border rounded-element p-2 text-xs font-bold text-brand-dark outline-none focus:border-brand"
                   />
@@ -456,7 +470,7 @@ export default function NewGoodsReceiptPage() {
                   <NumericInput
                     step="0.001"
                     placeholder="طن"
-                    value={tareWeight ? kgToTons(tareWeight) : ""}
+                    value={tareWeight ? formatWeightTons(kgToTons(tareWeight)) : ""}
                     onChange={(e) => setTareWeight(tonsToKg(parseFloat(e.target.value) || 0))}
                     className="w-full bg-[#f8fafc] border border-border rounded-element p-2 text-xs font-bold text-brand-dark outline-none focus:border-brand"
                   />
@@ -559,7 +573,7 @@ export default function NewGoodsReceiptPage() {
                             step="0.001"
                             min="0"
                             placeholder="طن"
-                            value={line.weightTons || ""}
+                            value={line.weightTons ? formatWeightTons(line.weightTons) : ""}
                             onChange={(e) => {
                               const tons = parseFloat(e.target.value) || 0;
                               const kg = tonsToKg(tons);
@@ -575,7 +589,7 @@ export default function NewGoodsReceiptPage() {
                             step="1"
                             min="0"
                             placeholder="كجم"
-                            value={line.weightKg || ""}
+                            value={line.weightKg ? formatWeightKg(line.weightKg) : ""}
                             onChange={(e) => {
                               const kg = parseFloat(e.target.value) || 0;
                               const tons = kgToTons(kg);

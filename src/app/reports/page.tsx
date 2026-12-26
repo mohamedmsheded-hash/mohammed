@@ -1,6 +1,7 @@
 "use client";
 
-import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import React, { Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import * as XLSX from "xlsx";
 import {
   BarChart3,
@@ -17,6 +18,11 @@ import {
 import { AppShell } from "@/components/layout/app-shell";
 import { Button } from "@/components/ui/button";
 import { formatCurrency } from "@/lib/utils";
+import {
+  normalizeCompanyName,
+  translateExpenseCategory,
+  translatePaymentMethod,
+} from "@/lib/arabic";
 import { calculatePeriodClosing, isExcludedPeriodMovement } from "@/lib/report-period";
 import { aggregateDailyNetSales, toLocalDateString as toYmd } from "@/lib/daily-sales";
 import { splitCustomerBalance } from "@/lib/customer-statement";
@@ -44,8 +50,23 @@ const ARABIC_MONTHS = [
   "يوليو", "أغسطس", "سبتمبر", "أكتوبر", "نوفمبر", "ديسمبر",
 ];
 
-export default function ReportsAndInventoryAuditPage() {
-  const [activeTab, setActiveTab] = useState<ReportsTab>("CALENDAR");
+const VALID_TABS: ReportsTab[] = ["CALENDAR", "AUDIT", "DEBT_AGING", "EXPENSES", "EMPLOYEES"];
+const VALID_PERIODS: AuditPeriodType[] = ["DAILY", "WEEKLY", "MONTHLY", "YEARLY", "CUSTOM"];
+
+function ReportsAndInventoryAuditContent() {
+  const router = useRouter();
+  const pathname = usePathname();
+  const searchParams = useSearchParams();
+  const initialTabParam = searchParams.get("tab") as ReportsTab | null;
+  const initialPeriodParam = searchParams.get("period") as AuditPeriodType | null;
+  const initialTab: ReportsTab = initialTabParam && VALID_TABS.includes(initialTabParam) ? initialTabParam : "CALENDAR";
+  const initialPeriod: AuditPeriodType = initialPeriodParam && VALID_PERIODS.includes(initialPeriodParam)
+    ? initialPeriodParam
+    : initialTab === "EXPENSES"
+    ? "MONTHLY"
+    : "DAILY";
+
+  const [activeTab, setActiveTab] = useState<ReportsTab>(initialTab);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [loadedDataKey, setLoadedDataKey] = useState<string | null>(null);
@@ -87,14 +108,50 @@ export default function ReportsAndInventoryAuditPage() {
   const [dayTypeFilter, setDayTypeFilter] = useState<"ALL" | "SALES" | "PURCHASES" | "FINANCE" | "RESERVATIONS">("ALL");
 
   // Period Audit State
-  const [periodType, setPeriodType] = useState<AuditPeriodType>("DAILY");
-  const [selectedMonth, setSelectedMonth] = useState(() => toYmd(today).slice(0, 7));
-  const [customStart, setCustomStart] = useState(toYmd(today));
-  const [customEnd, setCustomEnd] = useState(toYmd(today));
-  const [selectedAuditWarehouseId, setSelectedAuditWarehouseId] = useState("");
+  const [periodType, setPeriodType] = useState<AuditPeriodType>(initialPeriod);
+  const [selectedMonth, setSelectedMonth] = useState(() => searchParams.get("month") || toYmd(today).slice(0, 7));
+  const [customStart, setCustomStart] = useState(() => searchParams.get("start") || toYmd(today));
+  const [customEnd, setCustomEnd] = useState(() => searchParams.get("end") || toYmd(today));
+  const [selectedAuditWarehouseId, setSelectedAuditWarehouseId] = useState(() => searchParams.get("warehouse") || "");
   const [pdfIncludePrices, setPdfIncludePrices] = useState(true);
   const [pdfIncludeSignatures, setPdfIncludeSignatures] = useState(true);
   const [savingSnap, setSavingSnap] = useState(false);
+
+  const syncReportUrl = useCallback((next: {
+    tab?: ReportsTab;
+    period?: AuditPeriodType;
+    month?: string;
+    start?: string;
+    end?: string;
+    warehouse?: string;
+  }) => {
+    const tab = next.tab ?? activeTab;
+    const period = next.period ?? periodType;
+    const month = next.month ?? selectedMonth;
+    const start = next.start ?? customStart;
+    const end = next.end ?? customEnd;
+    const warehouse = next.warehouse ?? selectedAuditWarehouseId;
+    const params = new URLSearchParams();
+    if (tab !== "CALENDAR") params.set("tab", tab);
+    if (tab === "AUDIT" || tab === "EXPENSES" || tab === "EMPLOYEES") {
+      params.set("period", period);
+      if (period === "MONTHLY") params.set("month", month);
+      if (period === "CUSTOM") {
+        params.set("start", start);
+        params.set("end", end);
+      }
+      if (tab === "AUDIT" && warehouse) params.set("warehouse", warehouse);
+    }
+    const qs = params.toString();
+    router.replace(qs ? `${pathname}?${qs}` : pathname, { scroll: false });
+  }, [activeTab, customEnd, customStart, pathname, periodType, router, selectedAuditWarehouseId, selectedMonth]);
+
+  const switchTab = (nextTab: ReportsTab) => {
+    const nextPeriod: AuditPeriodType = nextTab === "EXPENSES" && activeTab !== "EXPENSES" ? "MONTHLY" : periodType;
+    setActiveTab(nextTab);
+    if (nextPeriod !== periodType) setPeriodType(nextPeriod);
+    syncReportUrl({ tab: nextTab, period: nextPeriod });
+  };
 
   const reportDataKey = [activeTab, periodType, selectedMonth, customStart, customEnd, calYear, calMonth].join("|");
 
@@ -177,7 +234,7 @@ export default function ReportsAndInventoryAuditPage() {
     const loadMovementRows = async () => {
       return await supabase
         .from("stock_movements")
-        .select("product_id,warehouse_id,product_size_id,size_label_snap,quantity,weight_kg,source_doc_type,movement_at")
+        .select("product_id,warehouse_id,product_size_id,size_label_snap,quantity,source_doc_type,movement_at")
         .neq("source_doc_type", "LOAD_TEST")
         .order("movement_at", { ascending: false })
         .limit(5000);
@@ -216,7 +273,7 @@ export default function ReportsAndInventoryAuditPage() {
       contractorResult,
       conLedgerResult,
     ] = await Promise.race([Promise.all([
-      supabase.from("organizations").select("*").single(),
+      supabase.from("organizations").select("id,name_ar,tax_number,commercial_reg,settings").limit(1).maybeSingle(),
       needAudit
         ? supabase.from("products").select("*, unit:units(name_ar), category:product_categories(name_ar)").eq("is_active", true).order("name_ar")
         : okEmpty,
@@ -1047,7 +1104,7 @@ export default function ReportsAndInventoryAuditPage() {
       const periodExpenses = expenses.filter((e) => e.expense_date >= periodStart && e.expense_date <= periodEnd);
       const byCategory = new Map<string, { category: string; count: number; total: number }>();
       for (const exp of periodExpenses) {
-        const cat = String(exp.category || "مصروفات عامة");
+        const cat = translateExpenseCategory(exp.category);
         const curr = byCategory.get(cat) || { category: cat, count: 0, total: 0 };
         curr.count += 1;
         curr.total += Number(exp.amount || 0);
@@ -1081,7 +1138,7 @@ export default function ReportsAndInventoryAuditPage() {
           id: e.id,
           cells: {
             date: e.expense_date,
-            category: e.category || "مصروف",
+            category: translateExpenseCategory(e.category),
             description: e.notes || e.paid_to || "-",
             amount: Number(e.amount || 0),
           },
@@ -1266,7 +1323,7 @@ export default function ReportsAndInventoryAuditPage() {
           rows: approvedReceipts.map((receipt) => ({ id: receipt.id, cells: {
             number: receipt.receipt_number,
             customer: receipt.customer?.name_ar || "عام",
-            method: receipt.payment_method || "-",
+            method: translatePaymentMethod(receipt.payment_method),
             amount: Number(receipt.amount || 0),
           } })),
           totals: { amount: receiptTotal },
@@ -1280,7 +1337,7 @@ export default function ReportsAndInventoryAuditPage() {
             { key: "amount", label: "المبلغ", format: "currency", align: "end" },
           ],
           rows: dayExpenses.map((expense) => ({ id: expense.id, cells: {
-            category: expense.category || "مصروف",
+            category: translateExpenseCategory(expense.category),
             description: expense.notes || expense.paid_to || "-",
             amount: Number(expense.amount || 0),
           } })),
@@ -1307,10 +1364,12 @@ export default function ReportsAndInventoryAuditPage() {
       includeZeroRows: showZeroRows,
       includeSignatures: pdfIncludeSignatures,
       organization: {
-        name: org?.name_ar || "شركة شديد لتجارة مواد البناء",
+        name: normalizeCompanyName(org?.name_ar),
         branch: org?.settings?.branch_name || "جميع الفروع",
         address: org?.settings?.address || undefined,
         hotline: org?.settings?.hotline || undefined,
+        taxNumber: org?.tax_number || undefined,
+        commercialReg: org?.commercial_reg || undefined,
       },
       kpis,
       sections,
@@ -1449,7 +1508,7 @@ export default function ReportsAndInventoryAuditPage() {
         <div className="flex w-full flex-wrap gap-1.5 rounded-lg border border-border bg-surface p-1.5 print:hidden" role="group" aria-label="اختيار التقرير">
           <button
             type="button"
-            onClick={() => setActiveTab("CALENDAR")}
+            onClick={() => switchTab("CALENDAR")}
             aria-pressed={activeTab === "CALENDAR"}
             className={`inline-flex min-h-9 shrink-0 items-center gap-1.5 rounded-md px-3 text-xs font-extrabold transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#172334] ${
               activeTab === "CALENDAR" ? "bg-[#713711] text-white" : "text-[#374151] hover:bg-gray-100"
@@ -1460,7 +1519,7 @@ export default function ReportsAndInventoryAuditPage() {
           </button>
           <button
             type="button"
-            onClick={() => setActiveTab("AUDIT")}
+            onClick={() => switchTab("AUDIT")}
             aria-pressed={activeTab === "AUDIT"}
             className={`inline-flex min-h-9 shrink-0 items-center gap-1.5 rounded-md px-3 text-xs font-extrabold transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#172334] ${
               activeTab === "AUDIT" ? "bg-[#713711] text-white" : "text-[#374151] hover:bg-gray-100"
@@ -1471,7 +1530,7 @@ export default function ReportsAndInventoryAuditPage() {
           </button>
           <button
             type="button"
-            onClick={() => setActiveTab("DEBT_AGING")}
+            onClick={() => switchTab("DEBT_AGING")}
             aria-pressed={activeTab === "DEBT_AGING"}
             className={`inline-flex min-h-9 shrink-0 items-center gap-1.5 rounded-md px-3 text-xs font-extrabold transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#172334] ${
               activeTab === "DEBT_AGING" ? "bg-[#713711] text-white" : "text-[#374151] hover:bg-gray-100"
@@ -1482,7 +1541,7 @@ export default function ReportsAndInventoryAuditPage() {
           </button>
           <button
             type="button"
-            onClick={() => setActiveTab("EXPENSES")}
+            onClick={() => switchTab("EXPENSES")}
             aria-pressed={activeTab === "EXPENSES"}
             className={`inline-flex min-h-9 shrink-0 items-center gap-1.5 rounded-md px-3 text-xs font-extrabold transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#172334] ${
               activeTab === "EXPENSES" ? "bg-[#713711] text-white" : "text-[#374151] hover:bg-gray-100"
@@ -1493,7 +1552,7 @@ export default function ReportsAndInventoryAuditPage() {
           </button>
           <button
             type="button"
-            onClick={() => setActiveTab("EMPLOYEES")}
+            onClick={() => switchTab("EMPLOYEES")}
             aria-pressed={activeTab === "EMPLOYEES"}
             className={`inline-flex min-h-9 shrink-0 items-center gap-1.5 rounded-md px-3 text-xs font-extrabold transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#172334] ${
               activeTab === "EMPLOYEES" ? "bg-[#713711] text-white" : "text-[#374151] hover:bg-gray-100"
@@ -1698,7 +1757,7 @@ export default function ReportsAndInventoryAuditPage() {
                     <button
                       key={pt.k}
                       type="button"
-                      onClick={() => setPeriodType(pt.k)}
+                      onClick={() => { setPeriodType(pt.k); syncReportUrl({ period: pt.k }); }}
                       aria-pressed={periodType === pt.k}
                       className={`min-h-9 shrink-0 whitespace-nowrap rounded-md border px-3 text-xs font-extrabold focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#172334] ${
                         periodType === pt.k ? "bg-[#713711] text-white border-[#713711]" : "bg-gray-50 text-[#374151] border-border"
@@ -1714,7 +1773,7 @@ export default function ReportsAndInventoryAuditPage() {
                     <select
                       aria-label="تصفية الجرد حسب المخزن"
                       value={selectedAuditWarehouseId}
-                      onChange={(e) => setSelectedAuditWarehouseId(e.target.value)}
+                      onChange={(e) => { setSelectedAuditWarehouseId(e.target.value); syncReportUrl({ warehouse: e.target.value }); }}
                       className="h-9 rounded-md border border-border bg-white px-2.5 text-xs font-bold"
                     >
                       <option value="">كل المخازن (عرض تفصيلي لكل مخزن)</option>
@@ -1746,7 +1805,10 @@ export default function ReportsAndInventoryAuditPage() {
                       dir="ltr"
                       value={selectedMonth}
                       onChange={(e) => {
-                        if (e.target.value) setSelectedMonth(e.target.value);
+                        if (e.target.value) {
+                          setSelectedMonth(e.target.value);
+                          syncReportUrl({ month: e.target.value });
+                        }
                       }}
                       className="h-9 rounded-md border border-border px-3 font-mono font-bold"
                     />
@@ -1758,11 +1820,11 @@ export default function ReportsAndInventoryAuditPage() {
                 <div className="flex flex-wrap items-end gap-3 border-t border-border pt-3 text-xs">
                   <div className="flex flex-col gap-1">
                     <label htmlFor="custom-period-start" className="font-bold">من تاريخ</label>
-                    <input id="custom-period-start" type="date" value={customStart} onChange={(e) => setCustomStart(e.target.value)} aria-invalid={Boolean(customRangeError)} aria-describedby={customRangeError ? "custom-period-error" : undefined} className="h-9 rounded-md border border-border px-3 font-bold" />
+                    <input id="custom-period-start" type="date" value={customStart} onChange={(e) => { setCustomStart(e.target.value); syncReportUrl({ start: e.target.value }); }} aria-invalid={Boolean(customRangeError)} aria-describedby={customRangeError ? "custom-period-error" : undefined} className="h-9 rounded-md border border-border px-3 font-bold" />
                   </div>
                   <div className="flex flex-col gap-1">
                     <label htmlFor="custom-period-end" className="font-bold">إلى تاريخ</label>
-                    <input id="custom-period-end" type="date" value={customEnd} onChange={(e) => setCustomEnd(e.target.value)} aria-invalid={Boolean(customRangeError)} aria-describedby={customRangeError ? "custom-period-error" : undefined} className="h-9 rounded-md border border-border px-3 font-bold" />
+                    <input id="custom-period-end" type="date" value={customEnd} onChange={(e) => { setCustomEnd(e.target.value); syncReportUrl({ end: e.target.value }); }} aria-invalid={Boolean(customRangeError)} aria-describedby={customRangeError ? "custom-period-error" : undefined} className="h-9 rounded-md border border-border px-3 font-bold" />
                   </div>
                   {customRangeError && <p id="custom-period-error" role="alert" className="basis-full font-bold text-rose-900">{customRangeError}</p>}
                 </div>
@@ -1849,5 +1911,13 @@ export default function ReportsAndInventoryAuditPage() {
         )}
       </div>
     </AppShell>
+  );
+}
+
+export default function ReportsAndInventoryAuditPage() {
+  return (
+    <Suspense fallback={<AppShell title="التقارير" breadcrumb="التقارير"><p className="p-8 text-center text-xs text-muted">جارٍ تحميل التقارير...</p></AppShell>}>
+      <ReportsAndInventoryAuditContent />
+    </Suspense>
   );
 }

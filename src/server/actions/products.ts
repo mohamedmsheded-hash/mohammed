@@ -202,6 +202,8 @@ export async function createProductAction(
     const validated = parsed.data;
     const guardError = validateProductGuard({
       name: validated.name_ar,
+      code: validated.code,
+      barcode: validated.barcode,
       prices: [
         validated.current_sale_price,
         validated.wholesale_price,
@@ -734,9 +736,10 @@ export async function updateProductSettingsAction(params: {
     if (!parsed.success) {
       return { success: false, message: getValidationMessage(parsed.error.issues, "بيانات إعدادات الصنف غير صحيحة.") };
     }
-    if (parsed.data.name_ar !== undefined) {
+    if (parsed.data.name_ar !== undefined || parsed.data.barcode !== undefined) {
       const nameGuardErr = validateProductGuard({
-        name: parsed.data.name_ar,
+        name: parsed.data.name_ar ?? "",
+        barcode: parsed.data.barcode,
         enforceNoTestInProd: true,
       });
       if (nameGuardErr) {

@@ -5,6 +5,7 @@ import { getAuthenticatedProfile, hasPermission } from "@/lib/supabase/auth";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { revalidatePath } from "next/cache";
 import { effectivePermissionMap, normalizePermissionMap, permissionDefinitions } from "@/lib/auth/permissions";
+import { EgyptianPhoneSchema } from "@/lib/validation";
 
 const CreateUserSchema = z.object({
   organization_id: z.string().uuid(),
@@ -12,7 +13,7 @@ const CreateUserSchema = z.object({
   email: z.string().email("البريد الإلكتروني غير صحيح"),
   password: z.string().min(8, "كلمة المرور يجب أن لا تقل عن 8 أحرف"),
   full_name: z.string().min(3, "الاسم بالكامل مطلوب"),
-  phone: z.string().min(8, "رقم الهاتف مطلوب"),
+  phone: EgyptianPhoneSchema,
   national_id: z.string().optional().nullable(),
   pin_code: z.string().optional().nullable(),
   role_code: z.string().regex(/^[A-Z][A-Z0-9_]{1,49}$/),
@@ -225,10 +226,10 @@ export async function getActivityRoleNames(roleCodes: string[]) {
 
 export async function getEmployeeManagementData() {
   const { admin, profile } = await getAuthorizedAdminClient();
-  const [profilesResult, rolesResult, branchesResult, warehousesResult, accessResult, authResult] =
+  const [profilesResult, rolesResult, branchesResult, warehousesResult, accessResult, authResult, orgResult] =
     await Promise.all([
       admin.from("profiles")
-        .select("id,organization_id,branch_id,full_name,phone,national_id,role_code,max_discount_pct,is_active,created_at,permissions_json,permission_overrides_json")
+        .select("id,organization_id,branch_id,full_name,job_title,phone,national_id,role_code,max_discount_pct,is_active,created_at,permissions_json,permission_overrides_json")
         .eq("organization_id", profile.organization_id)
         .order("created_at", { ascending: false }),
       admin.from("roles")
@@ -248,6 +249,7 @@ export async function getEmployeeManagementData() {
       admin.from("user_warehouse_access")
         .select("user_id,warehouse_id,can_issue,can_receive,warehouses(name_ar)"),
       admin.auth.admin.listUsers({ page: 1, perPage: 1000 }),
+      admin.from("organizations").select("settings").eq("id", profile.organization_id).maybeSingle(),
     ]);
 
   const error = profilesResult.error || rolesResult.error || branchesResult.error ||
@@ -277,6 +279,7 @@ export async function getEmployeeManagementData() {
   return {
     organizationId: profile.organization_id,
     defaultBranchId: profile.branch_id,
+    adminDisplayName: String((orgResult.data?.settings as any)?.system_admin_name || ""),
     users: employeeProfiles.map((employee) => {
       const rolePermissions = rolePermissionsByCode.get(employee.role_code) || {};
       const overrides = employee.permission_overrides_json || employee.permissions_json || {};
@@ -298,7 +301,7 @@ export async function getEmployeeManagementData() {
 const EmployeeDetailsSchema = z.object({
   user_id: z.string().uuid(),
   full_name: z.string().trim().min(3).max(100),
-  phone: z.string().trim().min(8).max(25),
+  phone: EgyptianPhoneSchema,
   national_id: z.string().trim().max(20).nullable(),
   branch_id: z.string().uuid().nullable(),
   role_code: z.string().regex(/^[A-Z][A-Z0-9_]{1,49}$/),

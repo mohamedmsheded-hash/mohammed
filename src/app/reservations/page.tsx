@@ -8,6 +8,7 @@ import { AppShell } from "@/components/layout/app-shell";
 import { StatusBadge } from "@/components/ui/status-badge";
 import { createClient } from "@/lib/supabase/client";
 import { formatCurrency, formatDate } from "@/lib/utils";
+import { ARABIC_PLURALS, formatArabicCount } from "@/lib/arabic";
 
 interface ReservationRow {
   id: string;
@@ -25,6 +26,8 @@ function ReservationsContent() {
   const pathname = usePathname();
   const searchParams = useSearchParams();
   const [rows, setRows] = useState<ReservationRow[]>([]);
+  const [totalCount, setTotalCount] = useState<number>(0);
+  const [limit, setLimit] = useState<number>(200);
   const [loading, setLoading] = useState(true);
   const [search, setSearch] = useState(() => searchParams.get("q") || "");
   const [statusFilter, setStatusFilter] = useState<string>(() => searchParams.get("status") || "ALL");
@@ -39,19 +42,21 @@ function ReservationsContent() {
 
   useEffect(() => {
     void (async () => {
+      setLoading(true);
       const supabase = createClient();
-      const { data } = await supabase
+      const { data, count } = await supabase
         .from("reservations")
-        .select("id,reservation_number,qr_token,reservation_date,status,total_amount,remaining_amount,customer:customers!reservations_customer_id_fkey(name_ar)")
+        .select("id,reservation_number,qr_token,reservation_date,status,total_amount,remaining_amount,customer:customers!reservations_customer_id_fkey(name_ar)", { count: "exact" })
         .order("created_at", { ascending: false })
-        .limit(200);
+        .limit(limit);
       setRows((data || []).map((row: any) => ({
         ...row,
         customer: Array.isArray(row.customer) ? row.customer[0] || null : row.customer || null,
       })) as ReservationRow[]);
+      setTotalCount(count ?? (data || []).length);
       setLoading(false);
     })();
-  }, []);
+  }, [limit]);
 
   const counts = {
     ALL: rows.length,
@@ -84,7 +89,13 @@ function ReservationsContent() {
             <BookmarkCheck className="w-6 h-6 text-brand" />
             الحجوزات المحجوزة
           </h1>
-          <p className="text-xs text-muted mt-1">أحدث 200 حجز مع البحث والتصفية حسب الحالة والفتح السريع لتفاصيل كل حجز</p>
+          <p className="text-xs text-muted mt-1">
+            {loading
+              ? "جارٍ حساب إجمالي الحجوزات…"
+              : totalCount > rows.length
+              ? `يُعرض أحدث ${formatArabicCount(rows.length, ARABIC_PLURALS.reservationShort)} من أصل ${formatArabicCount(totalCount, ARABIC_PLURALS.reservationShort)} — اضغط «عرض المزيد» أو استخدم البحث والتصفية`
+              : `إجمالي الحجوزات: ${formatArabicCount(totalCount, ARABIC_PLURALS.reservationShort)} مع البحث والتصفية حسب الحالة`}
+          </p>
         </div>
 
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
@@ -195,6 +206,17 @@ function ReservationsContent() {
             </tbody>
           </table>
           </div>
+          {!loading && totalCount > rows.length && (
+            <div className="border-t border-border bg-gray-50 p-3 text-center">
+              <button
+                type="button"
+                onClick={() => setLimit((prev) => prev + 200)}
+                className="rounded-lg border border-brand px-4 py-1.5 text-xs font-bold text-brand hover:bg-brand-soft"
+              >
+                عرض المزيد ({formatArabicCount(totalCount - rows.length, ARABIC_PLURALS.reservationShort)} متبقية)
+              </button>
+            </div>
+          )}
         </div>
       </div>
     </AppShell>

@@ -22,6 +22,7 @@ import { Button } from "@/components/ui/button";
 import { StatusBadge } from "@/components/ui/status-badge";
 import { PanelDialog } from "@/components/ui/panel-dialog";
 import { formatCurrency, formatDate } from "@/lib/utils";
+import { computeInvoiceReturnSummary } from "@/lib/invoice-status";
 import { approveSalesInvoice, cancelSalesInvoiceAction, cancelReservationAction } from "@/server/actions/sales";
 import { createClient } from "@/lib/supabase/client";
 import { useInstantQuery } from "@/lib/cache/use-instant-query";
@@ -129,16 +130,14 @@ export default function SalesPage() {
           .limit(200),
         supabase
           .from("sales_returns")
-          .select("original_invoice_id, total_refund_amount, refund_method, status")
+          .select("original_invoice_id, total_refund_amount, debt_reduction_amount, credit_added_amount, refund_method, status")
           .neq("status", "VOIDED"),
       ]);
-      const returnsByInv = new Map<string, { total: number; creditTotal: number }>();
+      const returnsByInv = new Map<string, any[]>();
       (returnRows || []).forEach((r: any) => {
-        const cur = returnsByInv.get(r.original_invoice_id) || { total: 0, creditTotal: 0 };
-        const amt = Number(r.total_refund_amount || 0);
-        cur.total += amt;
-        if (r.refund_method === "CREDIT") cur.creditTotal += amt;
-        returnsByInv.set(r.original_invoice_id, cur);
+        const list = returnsByInv.get(r.original_invoice_id) || [];
+        list.push(r);
+        returnsByInv.set(r.original_invoice_id, list);
       });
       let invData: any[] | null = invoiceResult.data;
       if (invoiceResult.error) {
@@ -157,9 +156,12 @@ export default function SalesPage() {
       return {
         canEditInvoices: canEdit,
         invoices: (invData || []).map((inv: any) => {
-          const retInfo = returnsByInv.get(inv.id) || { total: 0, creditTotal: 0 };
-          const origTotal = Number(inv.total_amount || 0);
-          const paid = Number(inv.paid_amount || 0);
+          const summary = computeInvoiceReturnSummary({
+            status: inv.status,
+            total_amount: inv.total_amount,
+            paid_amount: inv.paid_amount,
+            salesReturns: returnsByInv.get(inv.id) || [],
+          });
           return {
             id: inv.id,
             invoice_number: inv.invoice_number,
@@ -170,11 +172,11 @@ export default function SalesPage() {
             subtotal: Number(inv.subtotal || 0),
             discount_amount: Number(inv.discount_amount || 0),
             freight_charge: Number(inv.freight_charge || 0),
-            total_amount: origTotal,
-            returned_amount: retInfo.total,
-            net_total_amount: Math.max(0, origTotal - retInfo.total),
-            paid_amount: paid,
-            remaining_balance: inv.status === "CANCELLED" ? 0 : Math.max(0, origTotal - paid - retInfo.creditTotal),
+            total_amount: summary.originalTotal,
+            returned_amount: summary.totalReturnedAmount,
+            net_total_amount: summary.netTotalAfterReturns,
+            paid_amount: summary.paidAmount,
+            remaining_balance: summary.netRemainingDue,
             payment_type: inv.payment_type,
             status: inv.status,
             is_direct_dropship: Boolean(inv.is_direct_dropship),

@@ -3,6 +3,9 @@ import path from "path";
 
 const nextConfig: NextConfig = {
   reactStrictMode: true,
+  env: {
+    NEXT_PUBLIC_VERCEL_ENV: process.env.VERCEL_ENV || "",
+  },
   // Fix Windows path issues with nft (Node File Tracing)
   outputFileTracingRoot: path.join(__dirname),
   serverExternalPackages: ["@sparticuz/chromium", "puppeteer-core"],

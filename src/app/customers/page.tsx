@@ -25,6 +25,7 @@ import { createClient } from "@/lib/supabase/client";
 import { useInstantQuery } from "@/lib/cache/use-instant-query";
 import { deleteCustomerAction, saveCustomerAction, deactivateCustomerAction } from "@/server/actions/masters";
 import { buildWhatsAppUrl } from "@/lib/whatsapp";
+import { formatValidPhoneForDisplay, isValidEgyptianPhone, EGYPTIAN_PHONE_ERROR_MESSAGE } from "@/lib/validation";
 import { hasPermission } from "@/lib/auth/permissions";
 import { useShell } from "@/components/layout/shell-context";
 import { buildCustomerStatementRows, splitCustomerBalance, type CustomerStatementEntry } from "@/lib/customer-statement";
@@ -291,6 +292,10 @@ export default function CustomersPage() {
       setNameFieldError("اسم العميل مطلوب ولا يمكن تركه فارغًا.");
       return;
     }
+    if (!isValidEgyptianPhone(formData.phone)) {
+      setCustomerFormError(EGYPTIAN_PHONE_ERROR_MESSAGE);
+      return;
+    }
     if (Number(formData.credit_limit) < 0 || Number(formData.sub_credit_limit) < 0) {
       setCustomerFormError("حد الائتمان أو سقف السحب لا يمكن أن يكون قيمة سالبة.");
       return;
@@ -526,14 +531,14 @@ export default function CustomersPage() {
                   <div className="flex min-w-0 items-start justify-between gap-3">
                     <div className="min-w-0">
                       <h3 className="break-words text-sm font-extrabold text-foreground">{customer.name_ar}</h3>
-                      <p className="mt-1 break-words text-[11px] text-muted">{customer.code} · {customer.customer_tier}</p>
+                      <p className="mt-1 break-words text-[11px] text-muted">{customer.code} · {formatCustomerTierAr(customer.customer_tier)}</p>
                     </div>
                     {subCount > 0 && <span className="shrink-0 rounded bg-blue-50 px-2 py-1 text-[10px] font-bold text-blue-700">{subCount} فرعي</span>}
                   </div>
                   <dl className="mt-3 grid grid-cols-1 gap-2 border-t border-border pt-3 text-xs">
                     <div>
                       <dt className="text-[10px] text-muted">الهاتف / الرقم القومي</dt>
-                      <dd className="mt-0.5 break-words font-semibold">{customer.phone}{customer.national_id ? ` · ${customer.national_id}` : ""}</dd>
+                      <dd className="mt-0.5 break-words font-semibold">{formatValidPhoneForDisplay(customer.phone) || <span className="text-rose-700">رقم هاتف غير صالح</span>}{customer.national_id ? ` · ${customer.national_id}` : ""}</dd>
                     </div>
                     <div>
                       <dt className="text-[10px] text-muted">الحساب الأب</dt>
@@ -617,7 +622,7 @@ export default function CustomersPage() {
                       <span className="text-[10px] text-muted">{c.code} | فئة: {formatCustomerTierAr(c.customer_tier)}</span>
                     </td>
                     <td className="p-3.5">
-                      <div className="flex items-center gap-1"><Phone className="w-3 h-3 text-muted" /> {c.phone}</div>
+                      <div className="flex items-center gap-1"><Phone className="w-3 h-3 text-muted" /> {formatValidPhoneForDisplay(c.phone) || <span className="text-rose-700">رقم غير صالح</span>}</div>
                       {c.national_id && <span className="text-[10px] text-muted">{c.national_id}</span>}
                     </td>
                     <td className="p-3.5">

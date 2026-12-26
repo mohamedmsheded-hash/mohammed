@@ -1,6 +1,7 @@
 "use client";
 
 import React, { useEffect, useState } from "react";
+import Link from "next/link";
 import {
   Boxes,
   ArrowRightLeft,
@@ -24,6 +25,7 @@ import { computeLowStockAlerts } from "@/lib/low-stock";
 import { createClient } from "@/lib/supabase/client";
 import { useRealtimeRefresh } from "@/lib/supabase/realtime";
 import { kgToTons, tonsToKg } from "@/lib/weight-conversion";
+import { isProductionRuntime, isTestEntityName, isTestProductRecord } from "@/lib/product-guards";
 import { createStockAdjustmentAction, transferStockAction, type StockAdjustmentFieldErrors } from "@/server/actions/inventory";
 import { saveWarehouseAction, setWarehouseActiveAction } from "@/server/actions/masters";
 import { useShell } from "@/components/layout/shell-context";
@@ -97,6 +99,7 @@ export default function InventoryPage() {
   const [busy, setBusy] = useState(false);
   const [actionError, setActionError] = useState("");
   const [actionSuccess, setActionSuccess] = useState("");
+  const [actionSuccessLink, setActionSuccessLink] = useState<{ href: string; label: string } | null>(null);
   const [showWarehouseManager, setShowWarehouseManager] = useState(false);
   const [editingWarehouse, setEditingWarehouse] = useState<any | null>(null);
   const [warehouseForm, setWarehouseForm] = useState({ name_ar: "", address: "", is_scrap_yard: false });
@@ -336,7 +339,16 @@ export default function InventoryPage() {
     <AppShell title="المخزون والساحات والرصيد المحجوز" breadcrumb="المخزون والجرد">
       <div className="space-y-6">
         {actionError && <div role="alert" className="rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs font-bold text-rose-800">{actionError}</div>}
-        {actionSuccess && <div role="status" aria-live="polite" className="rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs font-bold text-emerald-800">{actionSuccess}</div>}
+        {actionSuccess && (
+          <div role="status" aria-live="polite" className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs font-bold text-emerald-800">
+            <span>{actionSuccess}</span>
+            {actionSuccessLink && (
+              <Link href={actionSuccessLink.href} className="underline text-emerald-950">
+                {actionSuccessLink.label}
+              </Link>
+            )}
+          </div>
+        )}
         {!loading && noAssignedWarehouse && (
           <div role="alert" className="rounded-lg border border-amber-300 bg-amber-50 px-4 py-3 text-sm font-bold text-amber-900">
             لا يوجد مخزن مخصص لحسابك حالياً. يرجى التواصل مع مالك النظام لإسناد مخزن لك.
@@ -358,7 +370,7 @@ export default function InventoryPage() {
               <ArrowRightLeft className="w-4 h-4" />
               <span>تحويل بين المخازن / للتوالف</span>
             </Button>}
-            {canAdjustStock && <Button className="w-full sm:w-auto" variant="default" onClick={() => { setActionError(""); setAdjustFieldErrors({}); setAdjWh(""); setAdjProduct(""); setAdjType("ADD"); setAdjQty(""); setAdjReason(""); setAdjSizeId(""); setAdjConfirmOpen(false); setShowAdjust(true); }}>
+            {canAdjustStock && <Button className="w-full sm:w-auto" variant="default" onClick={() => { setActionError(""); setActionSuccess(""); setActionSuccessLink(null); setAdjustFieldErrors({}); setAdjWh(""); setAdjProduct(""); setAdjType("ADD"); setAdjQty(""); setAdjReason(""); setAdjSizeId(""); setAdjConfirmOpen(false); setShowAdjust(true); }}>
               <SlidersHorizontal className="w-4 h-4" />
               <span>تسوية جردية</span>
             </Button>}
@@ -744,8 +756,10 @@ export default function InventoryPage() {
 
       {/* Transfer Modal */}
       {showTransfer && (() => {
+        const hideTest = isProductionRuntime();
+        const selectableProducts = products.filter((p) => !hideTest || !isTestProductRecord({ name_ar: p.name_ar, code: p.code, barcode: p.barcode }));
         const trUnit = getProductUnitInfo(trProduct);
-        const trProductSizes = productSizes.filter((s) => s.product_id === trProduct);
+        const trProductSizes = productSizes.filter((s) => s.product_id === trProduct && (!hideTest || !isTestEntityName(s.size_label)));
         return (
         <div className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4">
           <form
@@ -803,7 +817,7 @@ export default function InventoryPage() {
             <div>
               <label className="block font-bold mb-1">الصنف</label>
               <select value={trProduct} onChange={(e) => { setTrProduct(e.target.value); setTrSizeId(""); }} className="w-full h-9 px-2 border rounded-lg font-bold">
-                {products.map((p) => <option key={p.id} value={p.id}>{p.name_ar}</option>)}
+                {selectableProducts.map((p) => <option key={p.id} value={p.id}>{p.name_ar}</option>)}
               </select>
             </div>
             {trProductSizes.length > 0 && (
@@ -847,8 +861,10 @@ export default function InventoryPage() {
 
       {/* Adjust Modal */}
       {showAdjust && (() => {
+        const hideTest = isProductionRuntime();
+        const selectableProducts = products.filter((p) => !hideTest || !isTestProductRecord({ name_ar: p.name_ar, code: p.code, barcode: p.barcode }));
         const adjUnit = getProductUnitInfo(adjProduct);
-        const adjProductSizes = productSizes.filter((s) => s.product_id === adjProduct);
+        const adjProductSizes = productSizes.filter((s) => s.product_id === adjProduct && (!hideTest || !isTestEntityName(s.size_label)));
         const parsedQty = Number(adjQty);
         const currentBal = adjWh && adjProduct
           ? Number(rawBalances.find((b: any) => b.warehouse_id === adjWh && b.product_id === adjProduct)?.balance || 0)
@@ -862,14 +878,25 @@ export default function InventoryPage() {
           e.preventDefault();
           setActionError("");
           setActionSuccess("");
+          setActionSuccessLink(null);
           const nextErrors: StockAdjustmentFieldErrors = {};
-          if (!adjWh) nextErrors.warehouse_id = "يجب اختيار المخزن.";
-          if (!adjProduct) nextErrors.product_id = "يجب اختيار الصنف.";
-          if (!adjQty || !Number.isFinite(parsedQty) || parsedQty <= 0) nextErrors.quantity = "يجب إدخال كمية أكبر من الصفر.";
-          if (adjReason.trim().length < 3) nextErrors.reason = "سبب التسوية الجردية مطلوب (3 أحرف على الأقل).";
+          const focusOrder: Array<{ key: keyof StockAdjustmentFieldErrors; id: string }> = [
+            { key: "warehouse_id", id: "adjust-stock-warehouse" },
+            { key: "product_id", id: "adjust-stock-product" },
+            { key: "quantity", id: "adjust-stock-quantity" },
+            { key: "reason", id: "adjust-stock-reason" },
+          ];
+          if (!adjWh) nextErrors.warehouse_id = "اختر المخزن أولاً.";
+          if (!adjProduct) nextErrors.product_id = "اختر الصنف أولاً.";
+          if (!adjQty || !Number.isFinite(parsedQty) || parsedQty <= 0) nextErrors.quantity = "أدخل الكمية (أكبر من الصفر).";
+          if (adjReason.trim().length < 3) nextErrors.reason = "اكتب سبب التسوية (3 أحرف على الأقل).";
           if (Object.keys(nextErrors).length > 0) {
             setAdjustFieldErrors(nextErrors);
-            setActionError("يرجى استكمال كافة البيانات المطلوبة للتسوية الجردية.");
+            const firstInvalid = focusOrder.find((f) => nextErrors[f.key]);
+            setActionError(firstInvalid ? nextErrors[firstInvalid.key] || "يرجى استكمال الحقول المطلوبة." : "يرجى استكمال الحقول المطلوبة.");
+            if (firstInvalid) {
+              window.setTimeout(() => document.getElementById(firstInvalid.id)?.focus(), 10);
+            }
             return;
           }
           setAdjustFieldErrors({});
@@ -896,6 +923,9 @@ export default function InventoryPage() {
               setAdjConfirmOpen(false);
               return;
             }
+            const beforeVal = Math.max(0, currentBal) * unitCost;
+            const afterVal = Math.max(0, result.balanceAfter) * unitCost;
+            const richSummary = `تم ترحيل تسوية جردية على ${selectedProdName} (${selectedWhName}): ${currentBal} ← ${result.balanceAfter} ${adjUnit.unitName}، القيمة ${formatCurrency(beforeVal)} ← ${formatCurrency(afterVal)}.`;
             setShowAdjust(false);
             setAdjConfirmOpen(false);
             setAdjWh("");
@@ -903,7 +933,8 @@ export default function InventoryPage() {
             setAdjQty("");
             setAdjReason("");
             setAdjSizeId("");
-            setActionSuccess(result.message || `تمت التسوية بنجاح: ${result.baseQuantity} ${adjUnit.unitName}. الرصيد بعد التسوية: ${result.balanceAfter}.`);
+            setActionSuccess(richSummary);
+            setActionSuccessLink({ href: "/activity", label: "عرض الحركة في سجل النشاط ←" });
             await loadInventory();
           } catch (err) {
             setActionError(err instanceof Error && /[\u0600-\u06FF]/.test(err.message)
@@ -953,7 +984,7 @@ export default function InventoryPage() {
                 className={`w-full h-9 px-2 border rounded-lg font-bold ${adjustFieldErrors.product_id ? "border-rose-500 bg-rose-50/40" : ""}`}
               >
                 <option value="">اختر الصنف...</option>
-                {products.map((p) => <option key={p.id} value={p.id}>{p.name_ar}</option>)}
+                {selectableProducts.map((p) => <option key={p.id} value={p.id}>{p.name_ar}</option>)}
               </select>
               {adjustFieldErrors.product_id && <p id="adjust-stock-product-error" className="mt-1 font-bold text-rose-700">{adjustFieldErrors.product_id}</p>}
             </div>

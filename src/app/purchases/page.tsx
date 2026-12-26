@@ -22,6 +22,7 @@ import { Button } from "@/components/ui/button";
 import { PanelDialog } from "@/components/ui/panel-dialog";
 import { StatusBadge } from "@/components/ui/status-badge";
 import { formatCurrency, formatDate } from "@/lib/utils";
+import { computeGoodsReceiptDisplayWeightKg, formatWeightTons } from "@/lib/weight-conversion";
 import { createClient } from "@/lib/supabase/client";
 import { useRealtimeRefresh } from "@/lib/supabase/realtime";
 import { cancelGoodsReceiptAction } from "@/server/actions/purchases";
@@ -34,6 +35,7 @@ interface PurchaseReceiptRow {
   warehouse_name: string;
   truck_plate: string;
   net_weight_kg: number;
+  weight_source: "WEIGHBRIDGE" | "ESTIMATED" | "UNKNOWN";
   base_cost: number;
   freight_expense: number;
   unloading_expense: number;
@@ -63,8 +65,8 @@ export default function PurchasesPage() {
       supabase.from("warehouses").select("id,name_ar"),
       supabase.from("goods_receipt_lines").select("goods_receipt_id,product_id,entered_unit_id,received_qty_entered,purchase_unit_price,total_line_cost"),
       supabase.from("goods_receipt_expenses").select("goods_receipt_id,expense_type,amount"),
-      supabase.from("products").select("id,name_ar"),
-      supabase.from("units").select("id,name_ar"),
+      supabase.from("products").select("id,name_ar,bag_weight_kg"),
+      supabase.from("units").select("id,code,name_ar"),
     ]);
     const queryError = [receiptResult, supplierResult, warehouseResult, lineResult, expenseResult, productResult, unitResult].find((result) => result.error)?.error;
 
@@ -78,7 +80,9 @@ export default function PurchasesPage() {
     const suppliers = new Map((supplierResult.data || []).map((supplier) => [supplier.id, supplier.name_ar]));
     const warehouses = new Map((warehouseResult.data || []).map((warehouse) => [warehouse.id, warehouse.name_ar]));
     const products = new Map((productResult.data || []).map((product) => [product.id, product.name_ar]));
+    const productBagWeights = new Map((productResult.data || []).map((product: any) => [product.id, product.bag_weight_kg ? Number(product.bag_weight_kg) : null]));
     const units = new Map((unitResult.data || []).map((unit) => [unit.id, unit.name_ar]));
+    const unitCodes = new Map((unitResult.data || []).map((unit: any) => [unit.id, String(unit.code || "")]));
     const linesByReceipt = new Map<string, NonNullable<typeof lineResult.data>>();
     for (const line of lineResult.data || []) {
       const current = linesByReceipt.get(line.goods_receipt_id) || [];
@@ -98,6 +102,16 @@ export default function PurchasesPage() {
       const baseCost = lines.reduce((sum, line) => sum + Number(line.received_qty_entered) * Number(line.purchase_unit_price), 0);
       const freightExpense = expenses.filter((expense) => expense.expense_type === "FREIGHT").reduce((sum, expense) => sum + Number(expense.amount), 0);
       const unloadingExpense = expenses.filter((expense) => expense.expense_type === "UNLOADING_MASHAL" || expense.expense_type === "WEIGHING").reduce((sum, expense) => sum + Number(expense.amount), 0);
+      const weightInfo = computeGoodsReceiptDisplayWeightKg({
+        netWeightKg: receipt.net_weight_kg,
+        grossWeightKg: receipt.gross_weight_kg,
+        tareWeightKg: receipt.tare_weight_kg,
+        lines: lines.map((line) => ({
+          receivedQty: Number(line.received_qty_entered || 0),
+          unitCode: unitCodes.get(line.entered_unit_id) || "",
+          bagWeightKg: productBagWeights.get(line.product_id) ?? null,
+        })),
+      });
       return {
         id: receipt.id,
         receipt_number: receipt.receipt_number,
@@ -105,7 +119,8 @@ export default function PurchasesPage() {
         receipt_date: receipt.receipt_date,
         warehouse_name: warehouses.get(receipt.warehouse_id) || "مخزن غير مسجل",
         truck_plate: receipt.truck_plate || "-",
-        net_weight_kg: Number(receipt.net_weight_kg || 0),
+        net_weight_kg: weightInfo.kg,
+        weight_source: weightInfo.source,
         base_cost: baseCost,
         freight_expense: freightExpense,
         unloading_expense: unloadingExpense,
@@ -276,7 +291,7 @@ export default function PurchasesPage() {
               </div>
               <dl className="mt-3 grid grid-cols-2 gap-2 text-xs">
                 <div className="col-span-2"><dt className="text-[10px] text-muted">المورد / المخزن</dt><dd className="font-bold">{rcpt.supplier_name} · {rcpt.warehouse_name}</dd></div>
-                <div className="col-span-2"><dt className="text-[10px] text-muted">بيان البضاعة والوزن</dt><dd className="font-bold">{rcpt.items_summary}</dd><dd className="text-[10px] text-muted">شاحنة: {rcpt.truck_plate} | صافي: {(rcpt.net_weight_kg / 1000).toFixed(2)} طن</dd>{rcpt.cancellation_reason && <dd className="mt-1 text-[11px] font-bold text-rose-700">سبب الإلغاء: {rcpt.cancellation_reason}</dd>}</div>
+                <div className="col-span-2"><dt className="text-[10px] text-muted">بيان البضاعة والوزن</dt><dd className="font-bold">{rcpt.items_summary}</dd><dd className="text-[10px] text-muted">شاحنة: {rcpt.truck_plate} | {rcpt.weight_source === "UNKNOWN" ? "غير موزون" : `صافي${rcpt.weight_source === "ESTIMATED" ? " تقديري" : ""}: ${formatWeightTons(rcpt.net_weight_kg / 1000)} طن`}</dd>{rcpt.cancellation_reason && <dd className="mt-1 text-[11px] font-bold text-rose-700">سبب الإلغاء: {rcpt.cancellation_reason}</dd>}</div>
                 <div><dt className="text-[10px] text-muted">سعر البضاعة</dt><dd className="font-bold">{formatCurrency(rcpt.base_cost)}</dd></div>
                 <div><dt className="text-[10px] text-muted">التكلفة الشاملة</dt><dd className="font-extrabold text-brand">{formatCurrency(rcpt.total_landed_cost)}</dd></div>
               </dl>
@@ -328,7 +343,7 @@ export default function PurchasesPage() {
                   <td className="py-3.5 px-4">
                     <span className="block font-bold text-foreground">{rcpt.items_summary}</span>
                     <span className="text-[10px] text-muted">
-                      شاحنة: {rcpt.truck_plate} | صافي: {(rcpt.net_weight_kg / 1000).toFixed(2)} طن
+                      شاحنة: {rcpt.truck_plate} | {rcpt.weight_source === "UNKNOWN" ? "غير موزون" : `صافي${rcpt.weight_source === "ESTIMATED" ? " تقديري" : ""}: ${formatWeightTons(rcpt.net_weight_kg / 1000)} طن`}
                     </span>
                     {rcpt.cancellation_reason && (
                       <span className="mt-1 block text-[11px] font-bold text-rose-700">

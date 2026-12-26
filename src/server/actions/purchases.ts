@@ -3,6 +3,8 @@
 import { z } from "zod";
 import { getAuthenticatedProfile, hasPermission } from "@/lib/supabase/auth";
 import { getValidationMessage, toArabicActionError, type ActionResult } from "@/lib/action-result";
+import { validateDocumentDate } from "@/lib/validation";
+import { computeGoodsReceiptDisplayWeightKg } from "@/lib/weight-conversion";
 import { revalidatePath } from "next/cache";
 
 const PurchaseLineSchema = z.object({
@@ -85,6 +87,10 @@ export async function createGoodsReceiptAction(
 
   try {
     const validated = parsed.data;
+    const dateError = validateDocumentDate(validated.receipt_date, { label: "تاريخ الاستلام" });
+    if (dateError) {
+      return { success: false, message: dateError };
+    }
     const { supabase, profile } = await getAuthenticatedProfile();
 
     if (validated.organization_id !== profile.organization_id) {
@@ -101,11 +107,34 @@ export async function createGoodsReceiptAction(
     });
 
     const receiptNumber = nextNum || `GR-${Date.now()}`;
-    const computedNetWeight =
-      validated.net_weight_kg ??
-      (validated.gross_weight_kg != null && validated.tare_weight_kg != null
-        ? Math.max(0, Number((validated.gross_weight_kg - validated.tare_weight_kg).toFixed(3)))
-        : null);
+
+    // Compute net weight from weighbridge gross/tare when weighed, else estimate from lines (tons/kg/bags).
+    const hasWeighedNet =
+      (validated.net_weight_kg != null && validated.net_weight_kg > 0) ||
+      (validated.gross_weight_kg != null && validated.tare_weight_kg != null && validated.gross_weight_kg > validated.tare_weight_kg);
+    let bagMap = new Map<string, number | null>();
+    let unitCodeMap = new Map<string, string>();
+    if (!hasWeighedNet) {
+      const productIds = [...new Set(validated.lines.map((l) => l.product_id))];
+      const unitIds = [...new Set(validated.lines.map((l) => l.entered_unit_id))];
+      const [{ data: prodRows }, { data: unitRows }] = await Promise.all([
+        supabase.from("products").select("id,bag_weight_kg").in("id", productIds),
+        supabase.from("units").select("id,code").in("id", unitIds),
+      ]);
+      bagMap = new Map((prodRows || []).map((p: any) => [p.id, p.bag_weight_kg ? Number(p.bag_weight_kg) : null]));
+      unitCodeMap = new Map((unitRows || []).map((u: any) => [u.id, String(u.code || "")]));
+    }
+    const computedWeight = computeGoodsReceiptDisplayWeightKg({
+      netWeightKg: validated.net_weight_kg,
+      grossWeightKg: validated.gross_weight_kg,
+      tareWeightKg: validated.tare_weight_kg,
+      lines: validated.lines.map((l) => ({
+        receivedQty: l.received_qty,
+        unitCode: unitCodeMap.get(l.entered_unit_id) || "",
+        bagWeightKg: bagMap.get(l.product_id) ?? null,
+      })),
+    });
+    const computedNetWeight = computedWeight.kg > 0 ? computedWeight.kg : null;
 
     const { data: receipt, error: rcptErr } = await supabase
       .from("goods_receipts")

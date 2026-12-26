@@ -3,6 +3,8 @@
 import { z } from "zod";
 import { getAuthenticatedProfile, hasPermission } from "@/lib/supabase/auth";
 import { getValidationMessage, toArabicActionError, type ActionResult } from "@/lib/action-result";
+import { EgyptianPhoneSchema, OptionalEgyptianPhoneSchema } from "@/lib/validation";
+import { validateEntityNameGuard } from "@/lib/product-guards";
 import { revalidatePath } from "next/cache";
 
 const DeliveryLineSchema = z.object({
@@ -15,7 +17,7 @@ const CreateDeliveryOrderSchema = z.object({
   vehicle_id: z.string({ required_error: "يجب اختيار الشاحنة والمركبة.", invalid_type_error: "يجب اختيار الشاحنة والمركبة." }).uuid("يجب اختيار الشاحنة والمركبة."),
   driver_id: z.string({ required_error: "يجب اختيار السائق المعتمد.", invalid_type_error: "يجب اختيار السائق المعتمد." }).uuid("يجب اختيار السائق المعتمد."),
   destination_address: z.string().trim().min(3, "عنوان الموقع ووجهة التسليم مطلوبان (3 أحرف على الأقل)."),
-  recipient_phone: z.string().optional().nullable(),
+  recipient_phone: OptionalEgyptianPhoneSchema,
   notes: z.string().optional().nullable(),
   lines: z.array(DeliveryLineSchema).min(1, "يجب تحديد بند واحد على الأقل للتوصيل."),
 });
@@ -102,7 +104,7 @@ export async function updateDeliveryStatus(
 
 const SaveDriverSchema = z.object({
   name_ar: z.string().trim().min(2, "اسم السائق مطلوب (حرفان على الأقل)."),
-  phone: z.string().trim().regex(/^[0-9+\-\s()]{8,20}$/, "رقم هاتف السائق غير صحيح (8 أرقام على الأقل)."),
+  phone: EgyptianPhoneSchema,
   license_number: z.string().trim().optional().nullable(),
 });
 
@@ -113,6 +115,8 @@ export async function createDriverAction(
   if (!parsed.success) {
     return { success: false, message: getValidationMessage(parsed.error.issues, "بيانات السائق غير صحيحة.") };
   }
+  const guardErr = validateEntityNameGuard(parsed.data.name_ar, "سائق");
+  if (guardErr) return { success: false, message: guardErr };
   try {
     const { supabase, profile } = await getAuthenticatedProfile();
     if (!hasPermission(profile, "page_delivery_view") && !hasPermission(profile, "admin_system_settings") && !hasPermission(profile, "inventory_dispatch")) {

@@ -65,6 +65,8 @@ export default function ArchivePage() {
   const [typeFilter, setTypeFilter] = useState("ALL");
   const [selectedDoc, setSelectedDoc] = useState<ArchivedDocument | null>(null);
   const [archivedRecords, setArchivedRecords] = useState<ArchivedDocument[]>([]);
+  const [counts, setCounts] = useState({ invoices: 0, receipts: 0, deliveries: 0, returns: 0 });
+  const [limitScale, setLimitScale] = useState(1);
   const [loading, setLoading] = useState(false);
   const [loadError, setLoadError] = useState("");
 
@@ -74,12 +76,21 @@ export default function ArchivePage() {
       setLoadError("");
       const supabase = createClient();
       try {
+        const invLimit = 200 * limitScale;
+        const otherLimit = 100 * limitScale;
         const [invoices, receipts, deliveries, returns] = await Promise.all([
-          supabase.from("sales_invoices").select("id,invoice_number,invoice_date,status,total_amount,paid_amount,customer_name_snap").gte("invoice_date", fromDate).lte("invoice_date", toDate).order("invoice_date", { ascending: false }).limit(200),
-          supabase.from("goods_receipts").select("id,receipt_number,receipt_date,notes").gte("receipt_date", fromDate).lte("receipt_date", toDate).order("receipt_date", { ascending: false }).limit(100),
-          supabase.from("delivery_orders").select("id,delivery_number,created_at,delivered_at,status,proof_of_delivery_url").gte("created_at", `${fromDate}T00:00:00.000Z`).lte("created_at", `${toDate}T23:59:59.999Z`).order("created_at", { ascending: false }).limit(100),
-          supabase.from("sales_returns").select("id,return_number,return_date,total_refund_amount,reason").gte("return_date", fromDate).lte("return_date", toDate).order("return_date", { ascending: false }).limit(100),
+          supabase.from("sales_invoices").select("id,invoice_number,invoice_date,status,total_amount,paid_amount,customer_name_snap", { count: "exact" }).gte("invoice_date", fromDate).lte("invoice_date", toDate).order("invoice_date", { ascending: false }).limit(invLimit),
+          supabase.from("goods_receipts").select("id,receipt_number,receipt_date,notes", { count: "exact" }).gte("receipt_date", fromDate).lte("receipt_date", toDate).order("receipt_date", { ascending: false }).limit(otherLimit),
+          supabase.from("delivery_orders").select("id,delivery_number,created_at,delivered_at,status,proof_of_delivery_url", { count: "exact" }).gte("created_at", `${fromDate}T00:00:00.000Z`).lte("created_at", `${toDate}T23:59:59.999Z`).order("created_at", { ascending: false }).limit(otherLimit),
+          supabase.from("sales_returns").select("id,return_number,return_date,total_refund_amount,reason", { count: "exact" }).gte("return_date", fromDate).lte("return_date", toDate).order("return_date", { ascending: false }).limit(otherLimit),
         ]);
+
+        setCounts({
+          invoices: invoices.count ?? (invoices.data || []).length,
+          receipts: receipts.count ?? (receipts.data || []).length,
+          deliveries: deliveries.count ?? (deliveries.data || []).length,
+          returns: returns.count ?? (returns.data || []).length,
+        });
 
         const docs: ArchivedDocument[] = [
           ...(invoices.data || []).map((row: any) => ({ id: row.id, doc_number: row.invoice_number, doc_type: "SALES_INVOICE" as const, fiscal_year: Number(row.invoice_date?.slice(0, 4)), doc_date: row.invoice_date, party_name: row.customer_name_snap || "نقدي", total_amount: Number(row.total_amount || 0), cogs_locked: 0, status: row.status, sha256_hash: row.id, attachments_count: 0, timeline: [], lines: [] })),
@@ -94,7 +105,7 @@ export default function ArchivePage() {
         setLoading(false);
       }
     })();
-  }, [fromDate, toDate]);
+  }, [fromDate, toDate, limitScale]);
 
   const filteredDocs = archivedRecords.filter((d) => {
     const matchesSearch =
@@ -122,7 +133,26 @@ export default function ArchivePage() {
             </h1>
           </div>
 
-          <span className="text-xs text-muted font-bold">يتم تحميل الفترة المحددة فقط - حد أقصى 200 فاتورة و100 مستند لكل نوع</span>
+          {(() => {
+            const totalDocs = counts.invoices + counts.receipts + counts.deliveries + counts.returns;
+            const isCapped = totalDocs > archivedRecords.length;
+            return (
+              <div className="flex flex-wrap items-center gap-2 text-xs font-bold text-muted">
+                <span>
+                  {loading
+                    ? "جارٍ حساب المستندات…"
+                    : isCapped
+                    ? `يُعرض ${archivedRecords.length} من أصل ${totalDocs} مستند في الفترة المحددة`
+                    : `إجمالي المستندات في الفترة: ${totalDocs} (${counts.invoices} فاتورة · ${counts.receipts} استلام · ${counts.returns} مرتجع · ${counts.deliveries} تسليم)`}
+                </span>
+                {!loading && isCapped && (
+                  <Button size="sm" variant="outline" onClick={() => setLimitScale((s) => s + 1)}>
+                    عرض المزيد
+                  </Button>
+                )}
+              </div>
+            );
+          })()}
         </div>
         {loadError && <p role="alert" className="rounded-lg border border-red-200 bg-red-50 p-3 text-xs font-bold text-red-800">{loadError}</p>}
 
@@ -220,7 +250,7 @@ export default function ArchivePage() {
                         {doc.doc_number}
                       </div>
                       <span className="text-[11px] text-gray-500 font-sans">
-                        {doc.doc_type === "SALES_INVOICE" ? "فاتورة مبيعات" : "إذن استلام وتوريد"}
+                        {doc.doc_type === "SALES_INVOICE" ? "فاتورة مبيعات" : doc.doc_type === "PURCHASE_RECEIPT" ? "إذن استلام وتوريد" : doc.doc_type === "DELIVERY_POD" ? "سجل تسليم" : "مرتجع مبيعات"}
                       </span>
                     </td>
                     <td className="py-3.5 px-4 font-bold text-gray-800">

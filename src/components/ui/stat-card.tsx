@@ -5,7 +5,7 @@ import { cn } from "@/lib/utils";
 
 interface StatCardProps {
   title: string;
-  value: string | number;
+  value: React.ReactNode;
   unit?: string;
   subtitle?: string;
   icon?: React.ReactNode | React.ComponentType<{ className?: string }>;

@@ -1,4 +1,5 @@
 import React from "react";
+import { ARABIC_PLURALS, formatArabicCount, normalizeCompanyName } from "@/lib/arabic";
 import {
   computeFilteredSectionTotals,
   formatReportCell,
@@ -153,7 +154,7 @@ function ReportSectionView({
     <section className="report-section" data-theme={theme}>
       <div className="report-section-header">
         <SectionHeading className="report-section-title">{section.title}</SectionHeading>
-        <span className="report-section-count">{visibleRows.length} سجل</span>
+        <span className="report-section-count">{formatArabicCount(visibleRows.length, ARABIC_PLURALS.record)}</span>
       </div>
       <div className="report-table-wrap">
         <table className="report-table">
@@ -162,7 +163,7 @@ function ReportSectionView({
             <tr className="report-repeat-heading">
               <th colSpan={section.columns.length}>
                 <div className="report-repeat-meta">
-                  <span>{report.organization.name} | {report.organization.branch || "جميع الفروع"}</span>
+                  <span>{normalizeCompanyName(report.organization.name)} | {report.organization.branch || "جميع الفروع"}</span>
                   <span>{report.title} | <span>{renderPeriod(report)}</span></span>
                 </div>
               </th>
@@ -249,10 +250,17 @@ export function ReportDocument({ report, headingLevel = 1 }: { report: ReportDoc
       <header className="report-screen-header">
         <div>
           <span className="report-badge">تقرير رسمي معتمد</span>
-          <div className="report-company">{report.organization.name}</div>
+          <div className="report-company">{normalizeCompanyName(report.organization.name)}</div>
           <div className="report-meta">الفرع: {report.organization.branch || "جميع الفروع"}</div>
           {report.organization.address && <div className="report-meta">{report.organization.address}</div>}
           {report.organization.hotline && <div className="report-meta">هاتف: <bdi dir="ltr">{report.organization.hotline}</bdi></div>}
+          {(report.organization.commercialReg || report.organization.taxNumber) && (
+            <div className="report-meta">
+              {report.organization.commercialReg && <>سجل تجاري: <bdi dir="ltr">{report.organization.commercialReg}</bdi></>}
+              {report.organization.commercialReg && report.organization.taxNumber && " | "}
+              {report.organization.taxNumber && <>بطاقة ضريبية: <bdi dir="ltr">{report.organization.taxNumber}</bdi></>}
+            </div>
+          )}
         </div>
         <div>
           <ReportHeading className="report-title">{report.title}</ReportHeading>

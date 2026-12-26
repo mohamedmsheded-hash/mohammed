@@ -4,18 +4,14 @@ import { z } from "zod";
 import { revalidatePath } from "next/cache";
 import { getAuthenticatedProfile, hasPermission } from "@/lib/supabase/auth";
 import { getValidationMessage, toArabicActionError, type ActionResult } from "@/lib/action-result";
+import { validateEntityNameGuard } from "@/lib/product-guards";
+import { OptionalEgyptianPhoneSchema } from "@/lib/validation";
 import { generateEntityCode } from "@/server/services/entity-codes";
-
-const EGYPT_PHONE_REGEX = /^(01[0125]\d{8}|0\d{8,9}|\+201[0125]\d{8})$/;
 
 const SaveContractorSchema = z.object({
   id: z.string().uuid().optional(),
   name_ar: z.string().trim().min(2, "اسم المقاول مطلوب."),
-  phone: z
-    .string()
-    .trim()
-    .optional()
-    .refine((v) => !v || EGYPT_PHONE_REGEX.test(v), "رقم الهاتف غير صحيح (مثال: 01012345678)."),
+  phone: OptionalEgyptianPhoneSchema,
   national_id: z
     .string()
     .trim()
@@ -42,6 +38,10 @@ export async function saveContractorAction(
   }
   try {
     const validated = parsed.data;
+    const guardError = validateEntityNameGuard(validated.name_ar, "مقاول");
+    if (guardError) {
+      return { success: false, message: guardError };
+    }
     if (validated.commission_type === "PERCENT" && validated.commission_value > 100) {
       return { success: false, message: "نسبة العمولة لا يمكن أن تتجاوز 100%." };
     }

@@ -67,10 +67,11 @@ export async function getAttendanceData(dateInput?: string) {
 
   let branches: Array<{ id: string; name_ar: string }> = [];
   let records: Array<{ id: string; employee_id: string; employee_name: string; branch_id: string; branch_name: string; event_type: "CHECK_IN" | "CHECK_OUT"; recorded_at: string }> = [];
-  let employees: Array<{ id: string; full_name: string; branch_id: string | null }> = [];
+  let employees: Array<{ id: string; full_name: string; role_code: string | null; job_title: string | null; branch_id: string | null }> = [];
+  let adminDisplayName = "";
 
   if (canManage) {
-    const [branchResult, recordResult, empResult] = await Promise.all([
+    const [branchResult, recordResult, empResult, orgResult] = await Promise.all([
       supabase.from("branches")
         .select("id,name_ar")
         .eq("organization_id", profile.organization_id)
@@ -82,11 +83,13 @@ export async function getAttendanceData(dateInput?: string) {
         .eq("attendance_day", selectedDate)
         .order("recorded_at", { ascending: true }),
       supabase.from("profiles")
-        .select("id,full_name,branch_id")
+        .select("id,full_name,role_code,job_title,branch_id")
         .eq("organization_id", profile.organization_id)
         .eq("is_active", true)
         .order("full_name"),
+      supabase.from("organizations").select("settings").eq("id", profile.organization_id).maybeSingle(),
     ]);
+    adminDisplayName = String((orgResult.data?.settings as any)?.system_admin_name || "");
     if (branchResult.error || recordResult.error) {
       throw new Error(`تعذر تحميل تقرير الحضور: ${branchResult.error?.message || recordResult.error?.message}`);
     }
@@ -110,7 +113,9 @@ export async function getAttendanceData(dateInput?: string) {
   return {
     employeeId: profile.id,
     employeeName: profile.full_name,
+    employeeRoleCode: profile.role_code,
     employeeBranchId: profile.branch_id,
+    adminDisplayName,
     canManage,
     canRegisterAttendance,
     timezone,

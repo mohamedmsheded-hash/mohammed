@@ -22,6 +22,8 @@ export const reportDocumentSchema = z.object({
     branch: z.string().max(160).optional(),
     address: z.string().max(300).optional(),
     hotline: z.string().max(80).optional(),
+    taxNumber: z.string().max(80).optional(),
+    commercialReg: z.string().max(80).optional(),
   }),
   kpis: z.array(z.object({
     label: z.string().max(120),

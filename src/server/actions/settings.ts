@@ -6,6 +6,7 @@ import { getAuthenticatedProfile, hasPermission } from "@/lib/supabase/auth";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { generateEntityCode } from "@/server/services/entity-codes";
 import { RESTORE_TABLE_NAMES, stripGeneratedColumns } from "@/server/services/backup-restore";
+import { normalizeCompanyName } from "@/lib/arabic";
 
 const OrgSettingsSchema = z.object({
   name_ar: z.string().min(2),
@@ -102,27 +103,46 @@ export async function updateOrganizationSettingsAction(input: OrgSettingsInput) 
     { rate: validated.settings.vat_rate, effective_from: validated.settings.vat_effective_from },
   ].sort((left, right) => left.effective_from.localeCompare(right.effective_from));
 
+  const normalizedName = normalizeCompanyName(validated.name_ar);
+  const normalizedBranding = {
+    ...validated.settings.branding,
+    site_name: normalizeCompanyName(validated.settings.branding?.site_name || normalizedName),
+  };
+
   const { error } = await supabase
     .from("organizations")
     .update({
-      name_ar: validated.name_ar,
+      name_ar: normalizedName,
       tax_number: validated.tax_number || null,
       commercial_reg: validated.commercial_reg || null,
       allow_negative_stock: validated.allow_negative_stock,
-      settings: { ...validated.settings, vat_rates: vatRates },
+      settings: { ...validated.settings, branding: normalizedBranding, vat_rates: vatRates },
       updated_at: new Date().toISOString(),
     })
     .eq("id", profile.organization_id);
 
   if (error) return { success: false as const, message: `فشل حفظ إعدادات المؤسسة: ${error.message}` };
 
+  // Never store large base64 logo data URLs in audit_logs (they bloated /activity to 5.7 MB).
+  const sanitizedLogo = normalizedBranding.logo_data_url
+    ? `[logo:${normalizedBranding.logo_data_url.length}b]`
+    : "";
   await supabase.from("audit_logs").insert({
     organization_id: profile.organization_id,
     user_id: profile.id,
     action: "UPDATE_ORG_SETTINGS",
     entity_name: "organizations",
     entity_id: profile.organization_id,
-    new_values: validated,
+    new_values: {
+      name_ar: normalizedName,
+      tax_number: validated.tax_number || null,
+      commercial_reg: validated.commercial_reg || null,
+      allow_negative_stock: validated.allow_negative_stock,
+      settings: {
+        ...validated.settings,
+        branding: { ...normalizedBranding, logo_data_url: sanitizedLogo },
+      },
+    },
   });
 
   revalidatePath("/settings");

@@ -310,6 +310,8 @@ export class ExcelEngine {
       } else {
         const guardErr = validateProductGuard({
           name: String(name),
+          code: code ? String(code) : null,
+          barcode: barcode ? String(barcode) : null,
           prices: [Number.isFinite(price) ? price : null, Number.isFinite(cost) ? cost : null],
           enforceNoTestInProd: true,
         });

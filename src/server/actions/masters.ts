@@ -4,13 +4,11 @@ import { z } from "zod";
 import { revalidatePath } from "next/cache";
 import { getAuthenticatedProfile, hasPermission } from "@/lib/supabase/auth";
 import { getValidationMessage, toArabicActionError, type ActionResult } from "@/lib/action-result";
+import { validateEntityNameGuard } from "@/lib/product-guards";
+import { EgyptianPhoneSchema } from "@/lib/validation";
 import { generateEntityCode } from "@/server/services/entity-codes";
 
-const PhoneSchema = z
-  .string()
-  .trim()
-  .regex(/^[0-9+\-\s()]{8,25}$/, "رقم الهاتف يجب أن يحتوي على أرقام صحيحة (8 أرقام على الأقل).")
-  .refine((val) => val.replace(/\D/g, "").length >= 8, "رقم الهاتف يجب أن يحتوي على 8 أرقام على الأقل.");
+const PhoneSchema = EgyptianPhoneSchema;
 
 const NationalIdSchema = z
   .string()
@@ -40,6 +38,8 @@ export async function saveWarehouseAction(input: WarehouseInput): Promise<Action
   }
   try {
     const validated = parsed.data;
+    const guardError = validateEntityNameGuard(validated.name_ar, "مخزن");
+    if (guardError) return { success: false, message: guardError };
     const { supabase, profile } = await getAuthenticatedProfile();
 
     if (!hasPermission(profile, "admin_system_settings")) {
@@ -148,6 +148,8 @@ export type CustomerInput = z.input<typeof CustomerSchema>;
 export async function saveCustomerAction(input: CustomerInput) {
   try {
     const validated = CustomerSchema.parse(input);
+    const guardError = validateEntityNameGuard(validated.name_ar, "عميل");
+    if (guardError) return { success: false as const, error: guardError };
     const { supabase, profile } = await getAuthenticatedProfile();
 
     if (!hasPermission(profile, "sales_create")) {
@@ -299,6 +301,8 @@ export async function saveSupplierAction(
   }
   try {
     const validated = parsed.data;
+    const guardError = validateEntityNameGuard(validated.name_ar, "مورد");
+    if (guardError) return { success: false, message: guardError };
     const { supabase, profile } = await getAuthenticatedProfile();
     if (!hasPermission(profile, "purchases_create")) {
       return { success: false, message: "ليس لديك صلاحية إضافة الموردين أو تعديل بياناتهم." };

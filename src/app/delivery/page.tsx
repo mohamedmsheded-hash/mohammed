@@ -389,7 +389,7 @@ export default function DeliveryPage() {
                 onClick={() => setDeliveryTab("ORDERS")}
                 className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-colors ${deliveryTab === "ORDERS" ? "bg-primary text-white" : "text-gray-600 hover:bg-gray-50"}`}
               >
-                أوامر التوصيل ({deliveries.length})
+                أوامر التوصيل ({deliveries.length}){assignedInvoices.length > 0 ? ` · فواتير مسندة (${assignedInvoices.length})` : ""}
               </button>
               <button
                 type="button"
@@ -521,7 +521,7 @@ export default function DeliveryPage() {
                       className="bg-blue-600 hover:bg-blue-700 text-white text-xs px-3 py-1.5 flex items-center gap-1.5"
                     >
                       <Send className="w-4 h-4" />
-                      <span>خروج الشحنة (Dispatch)</span>
+                      <span>خروج الشحنة</span>
                     </Button>
                   )}
 

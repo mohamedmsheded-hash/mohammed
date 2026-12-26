@@ -1,147 +1,98 @@
 "use client";
 
-import React, { useEffect, useState } from "react";
+import React, { useCallback, useEffect, useState } from "react";
 import {
   History,
   Search,
   Filter,
   ShieldCheck,
   Lock,
-  Eye,
-  Calendar,
-  UserCheck,
   FileCode,
   Tag,
-  AlertTriangle,
   X,
   ArrowRight,
   Database,
+  RefreshCw,
 } from "lucide-react";
 import { AppShell } from "@/components/layout/app-shell";
 import { StatCard } from "@/components/ui/stat-card";
 import { Button } from "@/components/ui/button";
-import { createClient } from "@/lib/supabase/client";
 import { useRealtimeRefresh } from "@/lib/supabase/realtime";
-import { auditActionLabel, auditEntityLabel, auditFieldDisplays, auditRoleLabel, auditSummary } from "@/lib/audit-display";
+import { auditFieldDisplays } from "@/lib/audit-display";
+import {
+  getActivityLogsPageAction,
+  type ActivityCounters,
+  type ActivityLogPageRow,
+} from "@/server/actions/activity";
 
-interface AuditLogRow {
-  id: string;
-  created_at: string;
-  user_name: string;
-  user_role: string;
-  ip_address: string;
-  action: string;
-  action_label_ar: string;
-  entity_name: string;
-  summary: string;
-  old_values?: Record<string, any>;
-  new_values: Record<string, any>;
-}
-
-const initialAuditLogs: AuditLogRow[] = [];
+const EMPTY_COUNTERS: ActivityCounters = {
+  total: 0,
+  approved: 0,
+  priceChanges: 0,
+  transfers: 0,
+  returns: 0,
+};
 
 export default function ActivityPage() {
-  const [logs, setLogs] = useState<AuditLogRow[]>(initialAuditLogs);
+  const [logs, setLogs] = useState<ActivityLogPageRow[]>([]);
+  const [counters, setCounters] = useState<ActivityCounters>(EMPTY_COUNTERS);
+  const [filteredTotal, setFilteredTotal] = useState(0);
   const [loading, setLoading] = useState(true);
   const [searchTerm, setSearchTerm] = useState("");
   const [actionFilter, setActionFilter] = useState("ALL");
-  const [selectedLog, setSelectedLog] = useState<AuditLogRow | null>(null);
+  const [selectedLog, setSelectedLog] = useState<ActivityLogPageRow | null>(null);
   const [loadError, setLoadError] = useState("");
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(25);
 
-  const loadLogs = async (silent = false) => {
+  const loadLogs = useCallback(async (silent = false) => {
     if (!silent) setLoading(true);
     setLoadError("");
     try {
-    const supabase = createClient();
-    const { data: { user } } = await supabase.auth.getUser();
-    if (!user) {
-      setLogs([]);
-      setLoading(false);
-      return;
-    }
-    const { data: profile } = await supabase.from("profiles").select("organization_id").eq("id", user.id).single();
-    if (!profile) {
-      setLogs([]);
-      setLoading(false);
-      return;
-    }
-    const [{ data: auditLogs, error }, { data: profiles, error: profilesError }, { data: products }, { data: warehouses }, { data: units }] = await Promise.all([
-      supabase.from("audit_logs").select("*").eq("organization_id", profile.organization_id).order("created_at", { ascending: false }).limit(200),
-      supabase.from("profiles").select("id,full_name,role_code").eq("organization_id", profile.organization_id),
-      supabase.from("products").select("id,name_ar").eq("organization_id", profile.organization_id),
-      supabase.from("warehouses").select("id,name_ar").eq("organization_id", profile.organization_id),
-      supabase.from("units").select("id,name_ar"),
-    ]);
-    if (error || profilesError) {
-      setLoadError("تعذر تحميل سجل الحركات. تحقق من الاتصال والصلاحيات ثم أعد المحاولة.");
-      setLogs([]);
-      setLoading(false);
-      return;
-    }
-    const users = new Map((profiles || []).map((item) => [item.id, item]));
-    const roleNames = new Map((profiles || []).map((item: any) => [item.role_code, item.role_code]));
-    const productNames = new Map((products || []).map((item: any) => [item.id, item.name_ar]));
-    const warehouseNames = new Map((warehouses || []).map((item: any) => [item.id, item.name_ar]));
-    const unitNames = new Map((units || []).map((item: any) => [item.id, item.name_ar]));
-    const enrichPayload = (payload: Record<string, any> | undefined) => {
-      if (!payload) return undefined;
-      const enriched = { ...payload };
-      (["product_id"] as string[]).forEach((key) => {
-        if (typeof enriched[key] === "string") enriched[key] = productNames.get(enriched[key]) || enriched[key];
+      const result = await getActivityLogsPageAction({
+        page,
+        pageSize,
+        actionFilter,
       });
-      (["warehouse_id", "warehouse_from", "warehouse_to"] as string[]).forEach((key) => {
-        if (typeof enriched[key] === "string") enriched[key] = warehouseNames.get(enriched[key]) || enriched[key];
-      });
-      if (typeof enriched.entered_unit_id === "string") {
-        enriched.entered_unit_id = unitNames.get(enriched.entered_unit_id) || enriched.entered_unit_id;
+      if (!result.success) {
+        setLoadError(result.error);
+        setLogs([]);
+        setFilteredTotal(0);
+        return;
       }
-      return enriched;
-    };
-    setLogs((auditLogs || []).map((log) => {
-      const actor = users.get(log.user_id);
-      const changes = enrichPayload(log.new_values && typeof log.new_values === "object" ? log.new_values : {}) || {};
-      const oldValues = enrichPayload(log.old_values && typeof log.old_values === "object" ? log.old_values : undefined);
-      return {
-        id: log.id,
-        created_at: new Date(log.created_at).toLocaleString("ar-EG-u-nu-latn"),
-        user_name: actor?.full_name || "مستخدم غير معروف",
-        user_role: auditRoleLabel(actor?.role_code || "", roleNames.get(actor?.role_code || "")),
-        ip_address: log.ip_address || "-",
-        action: log.action,
-        action_label_ar: auditActionLabel(log.action),
-        entity_name: auditEntityLabel(log.entity_name),
-        summary: auditSummary(log.action, log.entity_name, changes, oldValues),
-        old_values: oldValues,
-        new_values: changes,
-      };
-    }));
+      setLogs(result.rows);
+      setFilteredTotal(result.filteredTotal);
+      setCounters(result.counters);
     } catch (error) {
       setLogs([]);
-      setLoadError(error instanceof Error ? error.message : "تعذر تحميل سجل الحركات. تحقق من الاتصال والصلاحيات ثم أعد المحاولة.");
+      setFilteredTotal(0);
+      setLoadError(
+        error instanceof Error && /[\u0600-\u06FF]/.test(error.message)
+          ? error.message
+          : "تعذر تحميل سجل الحركات. تحقق من الاتصال والصلاحيات ثم أعد المحاولة."
+      );
     } finally {
       setLoading(false);
     }
-  };
+  }, [actionFilter, page, pageSize]);
 
   useRealtimeRefresh(["audit_logs", "profiles"], () => loadLogs(true));
   useEffect(() => {
     void loadLogs();
-  }, []);
+  }, [loadLogs]);
 
-  const filteredLogs = logs.filter((l) => {
-    const matchesSearch =
-      l.summary.includes(searchTerm) ||
-      l.user_name.includes(searchTerm) ||
-      l.ip_address.includes(searchTerm);
-    const matchesAction = actionFilter === "ALL" || l.action === actionFilter;
-    return matchesSearch && matchesAction;
-  });
+  const trimmedSearch = searchTerm.trim();
+  const displayedLogs = trimmedSearch
+    ? logs.filter((l) =>
+        l.summary.includes(trimmedSearch) ||
+        l.user_name.includes(trimmedSearch) ||
+        l.action_label_ar.includes(trimmedSearch) ||
+        l.ip_address.includes(trimmedSearch)
+      )
+    : logs;
 
-  const totalPages = Math.max(1, Math.ceil(filteredLogs.length / pageSize));
+  const totalPages = Math.max(1, Math.ceil(filteredTotal / pageSize));
   const currentPage = Math.min(page, totalPages);
-  const paginatedLogs = filteredLogs.slice((currentPage - 1) * pageSize, currentPage * pageSize);
 
   const getActionBadgeColor = (action: string) => {
     switch (action) {
@@ -152,11 +103,16 @@ export default function ActivityPage() {
       case "SALES_RETURN":
         return "bg-amber-50 text-amber-800 border-amber-200";
       case "IMPORT_EXCEL":
+      case "EXCEL_IMPORT_PRODUCTS":
+      case "EXCEL_IMPORT_OPENING_STOCK":
         return "bg-slate-100 text-slate-800 border-slate-300";
       default:
         return "bg-gray-100 text-gray-800 border-gray-200";
     }
   };
+
+  const counterValue = (n: number) =>
+    loading ? <span className="inline-block h-6 w-12 animate-pulse rounded bg-gray-200 align-middle" aria-label="جارٍ التحميل" /> : n;
 
   return (
     <AppShell
@@ -174,47 +130,58 @@ export default function ActivityPage() {
               كل الحركات والتغييرات على النظام
             </h1>
             <p className="text-sm text-gray-500 mt-1">
-              السجل ده بيحفظ العمليات المهمة ومش ممكن يتعدل أو يتمسح. كمان بيوضح مين عمل العملية وإيه اللي اتغير.
+              السجل يحفظ العمليات المهمة دون قابلية للتعديل أو الحذف، ويوضح المنفّذ وتفاصيل التغيير.
             </p>
           </div>
+          <Button variant="outline" size="sm" onClick={() => void loadLogs(false)} disabled={loading}>
+            <RefreshCw className={`w-4 h-4 ${loading ? "animate-spin" : ""}`} />
+            <span>تحديث السجل</span>
+          </Button>
         </div>
 
-        {loadError && <p role="alert" className="rounded-lg border border-rose-200 bg-rose-50 px-4 py-3 text-xs font-bold text-rose-800">{loadError}</p>}
+        {loadError && (
+          <div role="alert" className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-rose-200 bg-rose-50 px-4 py-3 text-xs font-bold text-rose-800">
+            <span>{loadError}</span>
+            <Button size="sm" variant="outline" onClick={() => void loadLogs(false)}>
+              إعادة المحاولة
+            </Button>
+          </div>
+        )}
 
         {/* KPIs */}
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-4">
           <StatCard
             title="عدد الحركات المسجلة"
-            value={loading ? "—" : logs.length}
-            subtitle="حركات محفوظة في النظام"
+            value={counterValue(counters.total)}
+            subtitle={loading ? "جارٍ حساب الإجمالي…" : "حركات محفوظة في النظام"}
             icon={Database}
             color="primary"
           />
           <StatCard
-            title="فواتير اتعتمدت"
-            value={loading ? "—" : logs.filter((l) => l.action === "APPROVE").length}
-            subtitle="اتسجلت في الحسابات واتحسبت تكلفتها"
+            title="فواتير معتمدة"
+            value={counterValue(counters.approved)}
+            subtitle={loading ? "جارٍ التحميل…" : "مسجلة في الحسابات والمخزون"}
             icon={Lock}
             color="success"
           />
           <StatCard
             title="تغييرات الأسعار"
-            value={loading ? "—" : logs.filter((l) => l.action === "PRICE_CHANGE").length}
-            subtitle="متابعة فرق السعر والتكلفة"
+            value={counterValue(counters.priceChanges)}
+            subtitle={loading ? "جارٍ التحميل…" : "متابعة فرق السعر والتكلفة"}
             icon={Tag}
             color="warning"
           />
           <StatCard
             title="تحويلات المخزون"
-            value={loading ? "—" : logs.filter((l) => l.action === "TRANSFER_STOCK").length}
-            subtitle="نقل الصنف بين المخازن"
+            value={counterValue(counters.transfers)}
+            subtitle={loading ? "جارٍ التحميل…" : "نقل الأصناف بين المخازن"}
             icon={ArrowRight}
             color="neutral"
           />
           <StatCard
             title="تعديلات المخزون والمرتجعات"
-            value={loading ? "—" : logs.filter((l) => l.action === "SALES_RETURN").length}
-            subtitle="مرتجعات المبيعات"
+            value={counterValue(counters.returns)}
+            subtitle={loading ? "جارٍ التحميل…" : "مرتجعات المبيعات"}
             icon={ShieldCheck}
             color="neutral"
           />
@@ -226,9 +193,9 @@ export default function ActivityPage() {
             <Search className="w-4 h-4 text-gray-400 absolute right-3 top-1/2 -translate-y-1/2" />
             <input
               type="text"
-              placeholder="ابحث في تفاصيل الحركة أو اسم الموظف أو رقم السجل..."
+              placeholder="ابحث في تفاصيل الصفحة الحالية أو اسم الموظف أو نوع العملية…"
               value={searchTerm}
-              onChange={(e) => { setSearchTerm(e.target.value); setPage(1); }}
+              onChange={(e) => setSearchTerm(e.target.value)}
               className="w-full pr-9 pl-4 py-2 border border-gray-300 rounded-lg text-sm focus:outline-hidden focus:border-primary focus:ring-1 focus:ring-primary"
             />
           </div>
@@ -261,12 +228,20 @@ export default function ActivityPage() {
         {/* Audit Logs Table / Mobile Cards */}
         <div className="bg-white rounded-xl border border-gray-200 shadow-xs overflow-hidden">
           <div className="divide-y divide-gray-100 md:hidden">
-            {filteredLogs.length === 0 && (
-              <p className="py-8 text-center text-xs text-gray-500">
-                {loading ? "جاري تحميل سجل الحركات..." : "لا توجد حركات مسجلة"}
-              </p>
+            {loading && (
+              <div className="space-y-3 p-4" aria-label="جارٍ تحميل سجل الحركات">
+                {[1, 2, 3, 4].map((idx) => (
+                  <div key={idx} className="space-y-2 rounded-lg border border-gray-100 p-3">
+                    <div className="h-4 w-28 animate-pulse rounded bg-gray-200" />
+                    <div className="h-3 w-full animate-pulse rounded bg-gray-100" />
+                  </div>
+                ))}
+              </div>
             )}
-            {paginatedLogs.map((log) => (
+            {!loading && displayedLogs.length === 0 && (
+              <p className="py-8 text-center text-xs text-gray-500">لا توجد حركات مسجلة</p>
+            )}
+            {!loading && displayedLogs.map((log) => (
               <article key={log.id} className="p-4 space-y-2 text-xs">
                 <div className="flex items-start justify-between gap-2">
                   <div className="min-w-0">
@@ -305,8 +280,20 @@ export default function ActivityPage() {
                 </tr>
               </thead>
               <tbody className="divide-y divide-gray-100">
-                {filteredLogs.length === 0 && <tr><td colSpan={6} className="py-8 text-center text-gray-500">{loading ? "بنحمّل سجل الحركات..." : "مفيش حركات مسجلة لحد دلوقتي"}</td></tr>}
-                {paginatedLogs.map((log) => (
+                {loading && [1, 2, 3, 4, 5, 6].map((idx) => (
+                  <tr key={idx}>
+                    <td className="py-3.5 px-4"><div className="h-4 w-32 animate-pulse rounded bg-gray-200" /></td>
+                    <td className="py-3.5 px-4"><div className="h-4 w-24 animate-pulse rounded bg-gray-200" /></td>
+                    <td className="py-3.5 px-4"><div className="h-5 w-20 animate-pulse rounded-full bg-gray-200" /></td>
+                    <td className="py-3.5 px-4"><div className="h-4 w-20 animate-pulse rounded bg-gray-100" /></td>
+                    <td className="py-3.5 px-4"><div className="h-4 w-64 animate-pulse rounded bg-gray-100" /></td>
+                    <td className="py-3.5 px-4"><div className="h-7 w-24 animate-pulse rounded bg-gray-200" /></td>
+                  </tr>
+                ))}
+                {!loading && displayedLogs.length === 0 && (
+                  <tr><td colSpan={6} className="py-8 text-center text-gray-500">لا توجد حركات مسجلة مطابقة للبحث.</td></tr>
+                )}
+                {!loading && displayedLogs.map((log) => (
                   <tr key={log.id} className="hover:bg-gray-50/70 transition-colors">
                     <td className="py-3.5 px-4 font-mono">
                       <div className="font-bold text-gray-900 text-xs">{log.created_at}</div>
@@ -347,11 +334,11 @@ export default function ActivityPage() {
               </tbody>
             </table>
           </div>
-          {filteredLogs.length > 0 && (
+          {filteredTotal > 0 && (
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-t border-gray-200 bg-gray-50/70 px-4 py-3 text-xs">
               <div className="flex items-center gap-2 text-gray-600">
                 <span>
-                  عرض <strong>{(currentPage - 1) * pageSize + 1}</strong> إلى <strong>{Math.min(currentPage * pageSize, filteredLogs.length)}</strong> من أصل <strong>{filteredLogs.length}</strong> حركة
+                  عرض <strong>{(currentPage - 1) * pageSize + 1}</strong> إلى <strong>{Math.min(currentPage * pageSize, filteredTotal)}</strong> من أصل <strong>{filteredTotal}</strong> حركة
                 </span>
                 <select
                   aria-label="عدد الصفوف في الصفحة"
@@ -368,7 +355,7 @@ export default function ActivityPage() {
                 <Button
                   size="sm"
                   variant="outline"
-                  disabled={currentPage <= 1}
+                  disabled={currentPage <= 1 || loading}
                   onClick={() => setPage((p) => Math.max(1, p - 1))}
                 >
                   السابق
@@ -377,7 +364,7 @@ export default function ActivityPage() {
                 <Button
                   size="sm"
                   variant="outline"
-                  disabled={currentPage >= totalPages}
+                  disabled={currentPage >= totalPages || loading}
                   onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
                 >
                   التالي
@@ -402,6 +389,7 @@ export default function ActivityPage() {
               <button
                 onClick={() => setSelectedLog(null)}
                 className="text-gray-400 hover:text-gray-600 p-1 rounded-lg"
+                aria-label="إغلاق"
               >
                 <X className="w-5 h-5" />
               </button>
@@ -420,9 +408,7 @@ export default function ActivityPage() {
                 </div>
               </div>
 
-              {/* Values before and after the change */}
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 text-xs font-mono">
-                {/* Old Values */}
                 <div className="space-y-1">
                   <span className="font-bold text-rose-700 font-sans block">
                     قبل التغيير:
@@ -440,7 +426,6 @@ export default function ActivityPage() {
                   </div>
                 </div>
 
-                {/* New Values */}
                 <div className="space-y-1">
                   <span className="font-bold text-emerald-700 font-sans block">
                     بعد التغيير:

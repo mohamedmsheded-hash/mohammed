@@ -17,6 +17,7 @@ import {
 } from "lucide-react";
 import { AppShell } from "@/components/layout/app-shell";
 import { createClient } from "@/lib/supabase/client";
+import { translateExcelField } from "@/lib/arabic";
 import { StatCard } from "@/components/ui/stat-card";
 import { Button } from "@/components/ui/button";
 import { StatusBadge } from "@/components/ui/status-badge";
@@ -364,11 +365,11 @@ export default function ExcelCenterPage() {
               <strong className="block text-foreground">دليل الأعمدة والوحدات المقبولة:</strong>
               {importType === "PRODUCTS" ? (
                 <>
-                  <p>الأعمدة: <span className="font-semibold text-foreground">كود الصنف (code)</span> · <span className="font-semibold text-foreground">اسم الصنف (name_ar)</span> · <span className="font-semibold text-foreground">التصنيف (category)</span> · <span className="font-semibold text-foreground">وحدة الأساس (base_unit)</span> · <span className="font-semibold text-foreground">سعر البيع (price / sale_price)</span> · <span className="font-semibold text-foreground">التكلفة (cost)</span> · <span className="font-semibold text-foreground">حد الطلب (reorder)</span> · <span className="font-semibold text-foreground">الرصيد الافتتاحي (opening_balance)</span> · <span className="font-semibold text-foreground">المخزن (warehouse)</span> · <span className="font-semibold text-foreground">الباركود (barcode)</span></p>
-                  <p>الوحدات: <span className="font-semibold text-foreground">طن (TON)، شيكارة (BAG)، متر مكعب (M3)، كجم (KG)، ألف طوبة (THOUSAND_BRICKS)، عدد/قطعة (PIECE)، لتر (LITER)، متر (METER)</span></p>
+                  <p>الأعمدة: <span className="font-semibold text-foreground">كود الصنف</span> · <span className="font-semibold text-foreground">اسم الصنف</span> · <span className="font-semibold text-foreground">التصنيف</span> · <span className="font-semibold text-foreground">وحدة الأساس</span> · <span className="font-semibold text-foreground">سعر البيع</span> · <span className="font-semibold text-foreground">التكلفة</span> · <span className="font-semibold text-foreground">حد الطلب</span> · <span className="font-semibold text-foreground">الرصيد الافتتاحي</span> · <span className="font-semibold text-foreground">المخزن</span> · <span className="font-semibold text-foreground">الباركود</span></p>
+                  <p>الوحدات: <span className="font-semibold text-foreground">طن، شيكارة، متر مكعب، كجم، ألف طوبة، عدد / قطعة، لتر، متر</span></p>
                 </>
               ) : (
-                <p>الأعمدة: <span className="font-semibold text-foreground">كود الصنف (code)</span> · <span className="font-semibold text-foreground">المخزن (warehouse)</span> · <span className="font-semibold text-foreground">الكمية الافتتاحية (opening_qty)</span> · <span className="font-semibold text-foreground">تكلفة الوحدة (unit_cost)</span> · <span className="font-semibold text-foreground">السبب (reason)</span></p>
+                <p>الأعمدة: <span className="font-semibold text-foreground">كود الصنف</span> · <span className="font-semibold text-foreground">المخزن</span> · <span className="font-semibold text-foreground">الكمية الافتتاحية</span> · <span className="font-semibold text-foreground">تكلفة الوحدة</span> · <span className="font-semibold text-foreground">السبب</span></p>
               )}
             </div>
 
@@ -471,7 +472,7 @@ export default function ExcelCenterPage() {
                             <td className="py-2 px-3 font-mono font-bold text-foreground">
                               الصف {err.rowNumber}
                             </td>
-                            <td className="py-2 px-3 font-semibold text-foreground">{err.field}</td>
+                            <td className="py-2 px-3 font-semibold text-foreground">{translateExcelField(err.field)}</td>
                             <td className="py-2 px-3 text-status-red font-medium">{err.error}</td>
                             <td className="py-2 px-3 text-muted font-mono">{String(err.rawValue ?? "-")}</td>
                           </tr>

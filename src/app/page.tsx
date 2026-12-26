@@ -20,6 +20,7 @@ import { StatCard } from "@/components/ui/stat-card";
 import { buttonVariants } from "@/components/ui/button";
 import { StatusBadge } from "@/components/ui/status-badge";
 import { formatCurrency, formatDate } from "@/lib/utils";
+import { ARABIC_PLURALS, formatArabicCount } from "@/lib/arabic";
 import { aggregateDailyNetSales, toLocalDateString } from "@/lib/daily-sales";
 import { createClient } from "@/lib/supabase/client";
 import { useInstantQuery } from "@/lib/cache/use-instant-query";
@@ -60,35 +61,6 @@ export default function DashboardPage() {
     fetcher: async () => {
       const supabase = createClient();
       const today = toLocalDateString();
-      const pageSize = 500;
-
-      const loadTodayInvoices = async () => {
-        const rows: any[] = [];
-        for (let offset = 0; ; offset += pageSize) {
-          const { data, error } = await supabase
-            .from("sales_invoices")
-            .select("invoice_date,status,total_amount")
-            .eq("invoice_date", today)
-            .eq("status", "APPROVED")
-            .range(offset, offset + pageSize - 1);
-          if (error) return { data: null, error };
-          rows.push(...(data || []));
-          if ((data || []).length < pageSize) return { data: rows, error: null };
-        }
-      };
-
-      const loadSalesReturns = async () => {
-        const rows: any[] = [];
-        for (let offset = 0; ; offset += pageSize) {
-          const { data, error } = await supabase
-            .from("sales_returns")
-            .select("return_date,total_refund_amount,status,original_invoice:sales_invoices(invoice_date)")
-            .range(offset, offset + pageSize - 1);
-          if (error) return { data: null, error };
-          rows.push(...(data || []));
-          if ((data || []).length < pageSize) return { data: rows, error: null };
-        }
-      };
 
       const [
         { data: invs },
@@ -96,7 +68,7 @@ export default function DashboardPage() {
         { data: todayReturns },
         { data: res },
         { data: boxes },
-        { data: pendingRecs },
+        pendingRecsRes,
         { data: custs },
         { data: prods },
         { data: balances },
@@ -107,11 +79,20 @@ export default function DashboardPage() {
           .select("id,invoice_number,invoice_date,total_amount,status,customer:customers!sales_invoices_customer_id_fkey(name_ar)")
           .order("created_at", { ascending: false })
           .limit(8),
-        loadTodayInvoices(),
-        loadSalesReturns(),
+        supabase
+          .from("sales_invoices")
+          .select("invoice_date,status,total_amount")
+          .eq("invoice_date", today)
+          .eq("status", "APPROVED")
+          .limit(500),
+        supabase
+          .from("sales_returns")
+          .select("return_date,total_refund_amount,status,original_invoice:sales_invoices(invoice_date)")
+          .eq("status", "APPROVED")
+          .limit(500),
         supabase.from("reservations").select("id,warehouse_id,reservation_lines(product_id,base_quantity,fulfilled_base_qty)").in("status", ["RESERVED", "PARTIAL_DELIVERY"]),
         supabase.from("cashboxes").select("current_balance").eq("is_active", true),
-        supabase.from("receipts").select("id").eq("verification_status", "PENDING_REVIEW"),
+        supabase.from("receipts").select("id", { count: "exact", head: true }).eq("verification_status", "PENDING_REVIEW"),
         supabase.from("customers").select("id,current_balance,credit_limit").is("parent_customer_id", null),
         supabase.from("products").select("id,name_ar,min_reorder_qty,unit:units(name_ar)").eq("is_active", true),
         supabase.from("stock_balances").select("warehouse_id,product_id,balance"),
@@ -146,7 +127,7 @@ export default function DashboardPage() {
         recentInvoices: invs || [],
         activeReservationsCount: (res || []).length,
         cashTotal: (boxes || []).reduce((s: number, b: any) => s + Number(b.current_balance || 0), 0),
-        pendingTransfers: (pendingRecs || []).length,
+        pendingTransfers: pendingRecsRes.count ?? 0,
         overLimitCustomers: (custs || []).filter(
           (c: any) => Number(c.credit_limit || 0) > 0 && Number(c.current_balance || 0) > Number(c.credit_limit || 0)
         ).length,
@@ -212,29 +193,29 @@ export default function DashboardPage() {
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
           <StatCard
             title="صافي مبيعات اليوم بعد المرتجعات"
-            value={loading ? "..." : formatCurrency(todaySalesTotal)}
-            subtitle={`${todaySalesCount} فاتورة معتمدة اليوم`}
+            value={loading ? <span className="inline-block h-6 w-28 animate-pulse rounded bg-gray-200 align-middle" aria-label="جارٍ التحميل" /> : formatCurrency(todaySalesTotal)}
+            subtitle={loading ? "جارٍ تحديث الإجمالي…" : `${formatArabicCount(todaySalesCount, ARABIC_PLURALS.invoice)} معتمدة اليوم`}
             icon={<TrendingUp className="w-5 h-5 text-status-green" />}
             href={canAccess("/sales") ? "/sales" : undefined}
           />
           <StatCard
             title="حجوزات العملاء النشطة"
-            value={loading ? "..." : `${activeReservationsCount} حجز`}
+            value={loading ? <span className="inline-block h-6 w-20 animate-pulse rounded bg-gray-200 align-middle" aria-label="جارٍ التحميل" /> : formatArabicCount(activeReservationsCount, ARABIC_PLURALS.reservationShort)}
             subtitle="غير مخصومة من المخزن الفعلي"
             icon={<BookmarkCheck className="w-5 h-5 text-blue-600" />}
             href={canAccess("/reservations") ? "/reservations" : undefined}
           />
           <StatCard
             title="إجمالي الخزينة والبنوك"
-            value={loading ? "..." : formatCurrency(cashTotal)}
+            value={loading ? <span className="inline-block h-6 w-28 animate-pulse rounded bg-gray-200 align-middle" aria-label="جارٍ التحميل" /> : formatCurrency(cashTotal)}
             subtitle="رصيد حي ومعتمد"
             icon={<Wallet className="w-5 h-5 text-brand" />}
             href={canAccess("/finance") ? "/finance" : undefined}
           />
           <StatCard
             title="تنبيهات تحتاج انتباهك"
-            value={loading ? "..." : `${pendingTransfers + overLimitCustomers + lowStockTotalCount} تنبيه`}
-            subtitle={`${pendingTransfers} تحويل | ${overLimitCustomers} متجاوز | ${lowStockTotalCount} نواقص مخزون`}
+            value={loading ? <span className="inline-block h-6 w-20 animate-pulse rounded bg-gray-200 align-middle" aria-label="جارٍ التحميل" /> : formatArabicCount(pendingTransfers + overLimitCustomers + lowStockTotalCount, ARABIC_PLURALS.alertShort)}
+            subtitle={loading ? "جارٍ فحص التنبيهات…" : `${pendingTransfers} تحويل | ${overLimitCustomers} متجاوز | ${lowStockTotalCount} نواقص مخزون`}
             icon={<AlertTriangle className="w-5 h-5 text-status-amber" />}
             href={
               pendingTransfers > 0 && canAccess("/finance")
@@ -285,6 +266,7 @@ export default function DashboardPage() {
                 <Link
                   key={inv.id}
                   href={`/sales/${inv.id}`}
+                  prefetch={false}
                   className="py-3 flex items-center justify-between gap-2 text-xs hover:bg-orange-50/40 transition-colors"
                 >
                   <div className="min-w-0">
@@ -320,19 +302,19 @@ export default function DashboardPage() {
                   ) : recentInvoices.map((inv) => (
                     <tr key={inv.id} className="hover:bg-orange-50/40 transition-colors cursor-pointer">
                       <td className="py-2.5 font-extrabold text-brand">
-                        <Link href={`/sales/${inv.id}`} className="block hover:underline">{inv.invoice_number}</Link>
+                        <Link href={`/sales/${inv.id}`} prefetch={false} className="block hover:underline">{inv.invoice_number}</Link>
                       </td>
                       <td className="py-2.5 font-bold">
-                        <Link href={`/sales/${inv.id}`} className="block">{inv.customer?.name_ar || "عميل نقدي"}</Link>
+                        <Link href={`/sales/${inv.id}`} prefetch={false} className="block">{inv.customer?.name_ar || "عميل نقدي"}</Link>
                       </td>
                       <td className="py-2.5 text-muted">
-                        <Link href={`/sales/${inv.id}`} className="block">{formatDate(inv.invoice_date)}</Link>
+                        <Link href={`/sales/${inv.id}`} prefetch={false} className="block">{formatDate(inv.invoice_date)}</Link>
                       </td>
                       <td className="py-2.5 font-black">
-                        <Link href={`/sales/${inv.id}`} className="block">{formatCurrency(Number(inv.total_amount))}</Link>
+                        <Link href={`/sales/${inv.id}`} prefetch={false} className="block">{formatCurrency(Number(inv.total_amount))}</Link>
                       </td>
                       <td className="py-2.5">
-                        <Link href={`/sales/${inv.id}`} className="inline-block">
+                        <Link href={`/sales/${inv.id}`} prefetch={false} className="inline-block">
                           <StatusBadge variant={inv.status === "APPROVED" ? "green" : inv.status === "CANCELLED" ? "red" : "amber"}>
                             {inv.status === "APPROVED" ? "معتمدة" : inv.status === "COMPLETED" ? "مكتملة" : inv.status === "DRAFT" ? "مسودة" : inv.status === "CANCELLED" ? "ملغاة" : "غير معروفة"}
                           </StatusBadge>

@@ -8,6 +8,7 @@ import { createClient } from "@/lib/supabase/client";
 import { useInstantQuery } from "@/lib/cache/use-instant-query";
 import { useShell } from "@/components/layout/shell-context";
 import { saveBranchAction } from "@/server/actions/settings";
+import { ARABIC_PLURALS, formatArabicCount } from "@/lib/arabic";
 
 type Branch = {
   id: string;
@@ -130,7 +131,7 @@ export default function BranchesPage() {
                 <h2 className="text-sm font-extrabold">الفروع المسجلة</h2>
                 <p className="text-xs text-muted mt-1">الفرع الحالي يظهر في شريط العنوان ويُحفظ على حسابك.</p>
               </div>
-              <span className="text-xs font-bold text-brand bg-brand-soft px-2.5 py-1 rounded-full">{branches.length} فرع</span>
+              <span className="text-xs font-bold text-brand bg-brand-soft px-2.5 py-1 rounded-full">{formatArabicCount(branches.length, ARABIC_PLURALS.branchShort)}</span>
             </div>
 
             {loading ? (

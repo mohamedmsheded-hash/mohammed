@@ -259,6 +259,9 @@ describe("Round 29 exact payloads, cashbox balance safety, and NaN currency guar
       supabase: {
         rpc: vi.fn(async () => ({ data: "GR-2026-99999", error: null })),
         from: vi.fn((table: string) => ({
+          select: vi.fn(() => ({
+            in: async () => ({ data: [], error: null }),
+          })),
           insert: vi.fn(() => {
             if (table === "goods_receipts") {
               return {

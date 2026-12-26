@@ -6,6 +6,7 @@ import { AppShell } from "@/components/layout/app-shell";
 import { BarcodeScanner } from "@/components/ui/barcode-scanner";
 import { Button } from "@/components/ui/button";
 import { QrCodeSvg } from "@/components/ui/qr-code";
+import { formatEmployeeDisplayName } from "@/lib/arabic";
 import {
   getAttendanceData,
   registerEmployeeQrAttendance,
@@ -220,9 +221,20 @@ export default function AttendancePage() {
                   className="h-9 min-w-[220px] rounded-lg border border-gray-300 bg-white px-3 font-bold"
                 >
                   <option value="">اختر الموظف...</option>
-                  {(data.employees || []).map((emp) => (
-                    <option key={emp.id} value={emp.id}>{emp.full_name}</option>
-                  ))}
+                  {(data.employees || []).map((emp) => {
+                    const empLabel = formatEmployeeDisplayName({
+                      fullName: emp.full_name,
+                      roleCode: emp.role_code,
+                      jobTitle: emp.job_title,
+                      fallbackArabicName: data.adminDisplayName,
+                      includeHandleHint: true,
+                    });
+                    return (
+                      <option key={emp.id} value={emp.id}>
+                        {empLabel.primary}{empLabel.secondary ? ` (${empLabel.secondary})` : ""}
+                      </option>
+                    );
+                  })}
                 </select>
                 <Button type="button" size="sm" disabled={saving || !manualEmpId} onClick={() => void handleManualAttendance("CHECK_IN", manualEmpId)}>
                   تسجيل حضور للموظف

@@ -18,6 +18,8 @@ import { NumericInput } from "@/components/ui/numeric-input";
 import { PanelDialog } from "@/components/ui/panel-dialog";
 import { QrCodeSvg } from "@/components/ui/qr-code";
 import { formatCurrency, formatDate, formatUnitLabel } from "@/lib/utils";
+import { normalizeCompanyName, translatePaymentMethod } from "@/lib/arabic";
+import { computeInvoiceReturnSummary } from "@/lib/invoice-status";
 import { buildWhatsAppUrl, formatInvoiceWhatsAppMessage } from "@/lib/whatsapp";
 import { createClient } from "@/lib/supabase/client";
 import { useRealtimeRefresh } from "@/lib/supabase/realtime";
@@ -74,7 +76,7 @@ export default function InvoiceDetailPrintPage() {
           .select("id,product_name_snap,size_label_snap,entered_quantity,unit_name_snap,unit_price_snap,total_line_amount,vat_amount,vat_rate_snap,bars_count,weight_kg,line_notes,scrap_reason,is_superseded, unit:units(code,name_ar)")
           .eq("sales_invoice_id", invoiceId)
           .order("id"),
-        supabase.from("organizations").select("id,name_ar,tax_number,commercial_reg,settings").single(),
+        supabase.from("organizations").select("id,name_ar,tax_number,commercial_reg,settings").limit(1).maybeSingle(),
         supabase.from("receipts").select("id,receipt_number,amount,payment_method,verification_status,created_at").eq("sales_invoice_id", invoiceId).order("created_at", { ascending: false }),
         supabase.from("sales_returns").select("id,return_number,return_date,total_refund_amount,debt_reduction_amount,credit_added_amount,refund_method,status,void_reason,voided_at,lines:sales_return_lines(original_line_id,returned_quantity,total_refund,reversal_of_line_id)").eq("original_invoice_id", invoiceId).order("return_date", { ascending: false }),
         supabase.from("cashboxes").select("id,name_ar,type").eq("is_active", true),
@@ -90,8 +92,14 @@ export default function InvoiceDetailPrintPage() {
       if (!inv) throw new Error("لم يتم العثور على الفاتورة المطلوبة. تحقق من الرابط ثم أعد المحاولة.");
 
       inv.lines = (lineData || []).filter((line: any) => !line.is_superseded);
+      const loadedSummary = computeInvoiceReturnSummary({
+        status: inv.status,
+        total_amount: inv.total_amount,
+        paid_amount: inv.paid_amount,
+        salesReturns: returnData || [],
+      });
       setInvoice(inv);
-      setPayAmount(Math.max(0, Number(inv.remaining_balance || 0)));
+      setPayAmount(loadedSummary.netRemainingDue);
       setOrg(orgData);
       setReceipts(recData || []);
       setSalesReturns(returnData || []);
@@ -157,8 +165,14 @@ export default function InvoiceDetailPrintPage() {
         return;
       }
 
+      const currentSummary = computeInvoiceReturnSummary({
+        status: invoice.status,
+        total_amount: invoice.total_amount,
+        paid_amount: invoice.paid_amount,
+        salesReturns,
+      });
       const nextPaid = Number((Number(invoice.paid_amount || 0) + Number(payAmount)).toFixed(2));
-      const nextRem = Math.max(0, Number((Number(invoice.total_amount || 0) - nextPaid).toFixed(2)));
+      const nextRem = Math.max(0, Number((currentSummary.netTotalAfterReturns - nextPaid).toFixed(2)));
       const msg = recRes.verificationStatus === "PENDING_REVIEW"
         ? `تم تسجيل إيصال الدفع ${recRes.receiptNumber} بقيمة ${formatCurrency(payAmount)} وهو قيد المراجعة.`
         : `تم إصدار إيصال الاستلام ${recRes.receiptNumber} بقيمة ${formatCurrency(payAmount)}. المدفوع الآن: ${formatCurrency(nextPaid)} — المتبقي: ${formatCurrency(nextRem)}.`;
@@ -196,15 +210,21 @@ export default function InvoiceDetailPrintPage() {
         ? invoice.customer_name_snap || invoice.customer?.name_ar || "عميل نقدي"
         : `${invoice.customer_name_snap || invoice.customer?.name_ar} (المستلم: ${invoice.sub_customer_name_snap || invoice.sub_customer?.name_ar})`;
 
+    const currentSummary = computeInvoiceReturnSummary({
+      status: invoice.status,
+      total_amount: invoice.total_amount,
+      paid_amount: invoice.paid_amount,
+      salesReturns,
+    });
     const msg = formatInvoiceWhatsAppMessage({
-      orgName: org?.name_ar,
+      orgName: normalizeCompanyName(org?.name_ar || invoice.organization_name_snap),
       docTypeLabel: "فاتورة مبيعات",
       docNumber: invoice.invoice_number,
       customerName: customerDisplay,
       date: invoice.invoice_date,
-      totalAmount: Number(invoice.total_amount),
-      paidAmount: Number(invoice.paid_amount),
-      remainingAmount: Number(invoice.remaining_balance),
+      totalAmount: currentSummary.netTotalAfterReturns,
+      paidAmount: currentSummary.paidAmount,
+      remainingAmount: currentSummary.netRemainingDue,
       qrLink: `${PRODUCTION_APP_URL}/sales/${invoice.id}`,
     });
     window.open(buildWhatsAppUrl(invoice.customer_phone_snap || invoice.customer?.phone, msg), "_blank");
@@ -247,22 +267,20 @@ export default function InvoiceDetailPrintPage() {
     });
   });
 
-  const totalReturnedAmount = activeReturns.reduce((sum: number, sr: any) => sum + Number(sr.total_refund_amount || 0), 0);
-  const totalDebtReducedByReturns = activeReturns.reduce((sum: number, sr: any) => sum + Number(sr.debt_reduction_amount || 0), 0);
-  const totalCreditAddedByReturns = activeReturns.reduce((sum: number, sr: any) => sum + Number(sr.credit_added_amount || 0), 0);
-  const creditReturnedAmount = activeReturns
-    .filter((sr: any) => sr.refund_method === "CREDIT")
-    .reduce((sum: number, sr: any) => sum + Number(sr.total_refund_amount || 0), 0);
-  const cashReturnedAmount = activeReturns
-    .filter((sr: any) => sr.refund_method === "CASH")
-    .reduce((sum: number, sr: any) => sum + Number(sr.total_refund_amount || 0), 0);
-  const netTotalAfterReturns = Math.max(0, Number((Number(invoice.total_amount || 0) - totalReturnedAmount).toFixed(2)));
-  const netRemainingDue = invoice.status === "CANCELLED"
-    ? 0
-    : Math.max(
-        0,
-        Number((Number(invoice.total_amount || 0) - Number(invoice.paid_amount || 0) - totalDebtReducedByReturns).toFixed(2))
-      );
+  const {
+    totalReturnedAmount,
+    totalDebtReducedByReturns,
+    totalCreditAddedByReturns,
+    creditReturnedAmount,
+    cashReturnedAmount,
+    netTotalAfterReturns,
+    netRemainingDue,
+  } = computeInvoiceReturnSummary({
+    status: invoice.status,
+    total_amount: invoice.total_amount,
+    paid_amount: invoice.paid_amount,
+    salesReturns,
+  });
   const returnSettlementLabel = (() => {
     if (cashReturnedAmount > 0 && creditReturnedAmount > 0) return "رد نقدي + تسوية عميل";
     if (cashReturnedAmount > 0) return "رد نقدي من الخزينة";
@@ -278,13 +296,17 @@ export default function InvoiceDetailPrintPage() {
     : parentDisplayName;
 
   const qrValue = `${PRODUCTION_APP_URL}/sales/${invoice.id}`;
-  const organizationSettings = invoice.organization_settings_snap || org?.settings || {};
-  const organizationName = invoice.organization_name_snap || org?.name_ar || "شركة شديد لتجارة مواد البناء";
-  const organizationPhone = String(organizationSettings.hotline || organizationSettings.phone || organizationSettings.mobile || "").trim();
+  // Single source of truth: prefer live organization identity from Settings, falling back to invoice snapshot.
+  const liveSettings = org?.settings || {};
+  const snapSettings = invoice.organization_settings_snap || {};
+  const organizationSettings = { ...snapSettings, ...liveSettings };
+  const organizationName = normalizeCompanyName(org?.name_ar || invoice.organization_name_snap);
+  const organizationPhone = String(liveSettings.hotline || liveSettings.phone || liveSettings.mobile || snapSettings.hotline || "").trim();
+  const organizationAddress = String(liveSettings.address || snapSettings.address || "").trim();
   const invoiceStatusAr = invoice.status === "APPROVED" ? "معتمدة" : invoice.status === "COMPLETED" ? "مكتملة" : invoice.status === "DRAFT" ? "مسودة" : invoice.status === "CANCELLED" ? "ملغاة" : "غير معروفة";
-  const paymentTypeAr = invoice.payment_type === "CASH" ? "نقدي" : invoice.payment_type === "CREDIT" ? "آجل" : invoice.payment_type === "SPLIT" ? "دفع جزئي" : "غير محدد";
-  const organizationTaxNumber = invoice.organization_tax_number_snap || org?.tax_number;
-  const organizationCommercialReg = invoice.organization_commercial_reg_snap || org?.commercial_reg;
+  const paymentTypeAr = translatePaymentMethod(invoice.payment_type);
+  const organizationTaxNumber = org?.tax_number || invoice.organization_tax_number_snap;
+  const organizationCommercialReg = org?.commercial_reg || invoice.organization_commercial_reg_snap;
   const hasLineTaxSnapshots = invoice.lines.some((line: any) =>
     Number(line.vat_amount || 0) > 0 || Number(line.vat_rate_snap ?? invoice.vat_rate ?? 14) !== Number(invoice.vat_rate || 14)
   );
@@ -334,8 +356,8 @@ export default function InvoiceDetailPrintPage() {
             </Button>
           )}
 
-          {invoice.status !== "CANCELLED" && Number(invoice.remaining_balance) > 0 && (
-            <Button size="sm" variant="dark" onClick={() => setShowPayModal(true)}>
+          {invoice.status !== "CANCELLED" && netRemainingDue > 0 && (
+            <Button size="sm" variant="dark" onClick={() => { setPayAmount(netRemainingDue); setShowPayModal(true); }}>
               <Wallet className="w-4 h-4" />
               <span>إيصال دفعة</span>
             </Button>
@@ -394,7 +416,7 @@ export default function InvoiceDetailPrintPage() {
         <div className="max-w-[320px] mx-auto bg-white p-4 border border-gray-300 shadow-lg text-[11px] font-sans space-y-2.5">
           <div className="text-center border-b border-dashed border-gray-400 pb-2">
             <h2 className="font-black text-sm">{organizationName}</h2>
-            <p className="text-gray-600">{organizationSettings.address}</p>
+            <p className="text-gray-600">{organizationAddress}</p>
             {organizationPhone && <p className="font-bold">هاتف: {organizationPhone}</p>}
           </div>
           <div className="space-y-1 border-b border-dashed border-gray-400 pb-2">
@@ -465,7 +487,7 @@ export default function InvoiceDetailPrintPage() {
                 <div className="min-w-0">
                   <h1 className="text-base sm:text-xl font-black text-gray-900 break-words">{organizationName}</h1>
                   <p className="text-[11px] sm:text-xs text-gray-500 break-words">
-                    {organizationSettings.address || ""}{organizationSettings.address && organizationPhone ? " | " : ""}
+                    {organizationAddress}{organizationAddress && organizationPhone ? " | " : ""}
                     {organizationPhone ? `هاتف: ${organizationPhone}` : ""}
                   </p>
                 </div>
@@ -600,7 +622,7 @@ export default function InvoiceDetailPrintPage() {
                   <strong className="block mb-1 text-emerald-900">إيصالات السداد المرتبطة:</strong>
                   {receipts.map((r) => (
                     <div key={r.id} className="flex justify-between py-0.5 text-[11px]">
-                      <span>{r.receipt_number} ({r.payment_method}) {r.verification_status === "PENDING_REVIEW" ? "⏳ قيد المراجعة" : ""}</span>
+                      <span>{r.receipt_number} ({translatePaymentMethod(r.payment_method)}) {r.verification_status === "PENDING_REVIEW" ? "⏳ قيد المراجعة" : ""}</span>
                       <strong className="text-emerald-800">{formatCurrency(Number(r.amount))}</strong>
                     </div>
                   ))}
@@ -742,15 +764,15 @@ export default function InvoiceDetailPrintPage() {
             <h3 className="text-base font-extrabold">إصدار إيصال استلام دفعة (جزئي / كلي)</h3>
             {actionError && <p role="alert" className="rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs font-bold text-rose-800">{actionError}</p>}
             <div className="p-3 bg-gray-50 rounded-xl text-xs space-y-1">
-              <div>إجمالي الفاتورة: <strong>{formatCurrency(Number(invoice.total_amount))}</strong></div>
+              <div>إجمالي الفاتورة: <strong>{formatCurrency(netTotalAfterReturns)}</strong></div>
               <div>المدفوع سابقاً: <strong>{formatCurrency(Number(invoice.paid_amount))}</strong></div>
-              <div>المتبقي الحالي: <strong className="text-rose-600">{formatCurrency(Number(invoice.remaining_balance))}</strong></div>
+              <div>المتبقي الحالي: <strong className="text-rose-600">{formatCurrency(netRemainingDue)}</strong></div>
             </div>
             <div>
               <label className="block text-xs font-bold mb-1">المبلغ المدفوع الآن</label>
               <NumericInput
                 step="0.01"
-                max={Number(invoice.remaining_balance)}
+                max={netRemainingDue}
                 required
                 value={payAmount}
                 onChange={(e) => setPayAmount(Number(e.target.value))}
